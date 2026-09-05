@@ -47,13 +47,22 @@ impl Combo {
 pub enum Task {
     Test,
     Clippy,
+    /// Lint the library target alone.
+    ///
+    /// For combinations a consumer can select but the test suite cannot be
+    /// built under, because cargo unifies features across a package's normal
+    /// and dev graphs: a dev-dependency that needs a curve makes a curve-free
+    /// build impossible to *test*, though the library itself compiles and
+    /// ships. Linting the lib target is the only way such a combination gets
+    /// checked at all.
+    ClippyLib,
 }
 
 impl Task {
     pub const fn subcommand(self) -> &'static str {
         match self {
             Self::Test => "test",
-            Self::Clippy => "clippy",
+            Self::Clippy | Self::ClippyLib => "clippy",
         }
     }
 
@@ -61,6 +70,7 @@ impl Task {
         match self {
             Self::Test => "test",
             Self::Clippy => "clippy",
+            Self::ClippyLib => "clippy-lib",
         }
     }
 
@@ -70,6 +80,12 @@ impl Task {
             Self::Test => Vec::new(),
             Self::Clippy => vec![
                 "--all-targets".to_string(),
+                "--".to_string(),
+                "-D".to_string(),
+                "warnings".to_string(),
+            ],
+            Self::ClippyLib => vec![
+                "--lib".to_string(),
                 "--".to_string(),
                 "-D".to_string(),
                 "warnings".to_string(),

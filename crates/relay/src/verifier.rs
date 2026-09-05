@@ -6,20 +6,27 @@
 //! [`NoteVerifier`] checks every inbound note before the driver publishes it.
 //!
 //! The check needs a curve, which is a cargo feature. Without one the
-//! verifier still exists and still has a policy, but it cannot inspect a
-//! signature, so it admits every note. Enable `k256` or `secp256k1` to make
-//! the check real.
+//! verifier cannot inspect a signature, so [`VerifyPolicy::Reject`] **drops
+//! every note** rather than admitting unchecked ones: a build that cannot
+//! verify fails closed and is immediately, loudly broken instead of quietly
+//! forwarding forgeries. Enable `k256` or `secp256k1` to make the check real,
+//! or ask for [`VerifyPolicy::Trust`] to state in the type system that this
+//! connection is not verified.
 
 /// What to do with a note whose signature does not check out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VerifyPolicy {
     /// Drop the note and log it. A forged note never reaches the reader.
+    ///
+    /// In a build with no curve feature this rejects *every* note, because
+    /// no note can be shown to be authentic. See [`NoteVerifier::is_enforcing`].
     #[default]
     Reject,
     /// Publish every note without looking at its signature.
     ///
     /// For a trusted relay on a loopback socket, or for measuring the cost
-    /// of verification itself.
+    /// of verification itself. This is the only way to admit unverified
+    /// notes, and it has to be asked for by name.
     Trust,
 }
 
@@ -72,13 +79,22 @@ impl NoteVerifier {
         self.policy
     }
 
-    /// Whether this build can actually inspect a signature.
+    /// Whether this verifier both intends to check signatures and can.
     ///
-    /// Returns `false` when no curve feature is enabled, in which case
-    /// [`Self::judge`] admits everything.
+    /// Returns `false` under [`VerifyPolicy::Trust`], and under
+    /// [`VerifyPolicy::Reject`] in a build with no curve feature — where
+    /// [`Self::judge`] rejects every note rather than admitting unchecked
+    /// ones. A service can assert this at startup to fail fast rather than
+    /// discovering the configuration at runtime.
     #[must_use]
     pub const fn is_enforcing(&self) -> bool {
         matches!(self.policy, VerifyPolicy::Reject) && Self::HAS_CURVE
+    }
+
+    /// Whether this build linked a curve and can inspect a signature at all.
+    #[must_use]
+    pub const fn has_curve() -> bool {
+        Self::HAS_CURVE
     }
 
     #[cfg(any(feature = "k256", feature = "secp256k1"))]
@@ -87,7 +103,15 @@ impl NoteVerifier {
     const HAS_CURVE: bool = false;
 
     /// Decides whether one relay message may reach the application.
+    ///
+    /// With no curve linked the note arm collapses to a constant, which
+    /// clippy notices; the signature stays uniform across builds rather than
+    /// changing shape with the feature set.
     #[must_use]
+    #[cfg_attr(
+        not(any(feature = "k256", feature = "secp256k1")),
+        allow(clippy::missing_const_for_fn)
+    )]
     pub fn judge(&self, event: &nostro2::NostrRelayEvent) -> Verdict {
         if matches!(self.policy, VerifyPolicy::Trust) {
             return Verdict::Admit;
@@ -107,9 +131,13 @@ impl NoteVerifier {
         }
     }
 
+    /// No curve is linked, so authenticity cannot be established. Under a
+    /// `Reject` policy the only sound verdict is to drop the note; admitting
+    /// it would let a relay forge events from any pubkey while the policy
+    /// claims to be rejecting them.
     #[cfg(not(any(feature = "k256", feature = "secp256k1")))]
-    fn judge_note(_note: &nostro2::NostrNote) -> Verdict {
-        Verdict::Admit
+    const fn judge_note(_note: &nostro2::NostrNote) -> Verdict {
+        Verdict::Reject
     }
 }
 
@@ -218,5 +246,35 @@ mod tests {
     fn the_default_policy_rejects() {
         assert_eq!(NoteVerifier::new().policy(), VerifyPolicy::Reject);
         assert_eq!(VerifyPolicy::default(), VerifyPolicy::Reject);
+    }
+
+    /// A `Reject` verifier must never admit a note it did not check. With a
+    /// curve that means verifying it; without one it means dropping it. This
+    /// test compiles in both configurations precisely because the curve-free
+    /// build is the one that used to fail open.
+    #[test]
+    fn a_rejecting_verifier_never_admits_an_unverified_note() {
+        let note = nostro2::NostrNote {
+            kind: 1,
+            content: "unverifiable".to_string(),
+            pubkey: "ab".repeat(32),
+            id: Some("cd".repeat(32)),
+            sig: Some("ef".repeat(64)),
+            ..Default::default()
+        };
+        let event = nostro2::NostrRelayEvent::NewNote(
+            nostro2::RelayEventTag::Event,
+            "sub".to_string(),
+            note,
+        );
+        assert_eq!(NoteVerifier::new().judge(&event), Verdict::Reject);
+    }
+
+    /// `is_enforcing` must track the build, so a service can assert on it at
+    /// startup instead of learning the truth from traffic.
+    #[test]
+    fn enforcement_reflects_both_the_policy_and_the_build() {
+        assert_eq!(NoteVerifier::new().is_enforcing(), NoteVerifier::has_curve());
+        assert!(!NoteVerifier::with_policy(VerifyPolicy::Trust).is_enforcing());
     }
 }

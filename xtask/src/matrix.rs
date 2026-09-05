@@ -8,6 +8,8 @@ use crate::combo::{Combo, Task};
 /// combination that breaks without anyone noticing.
 pub struct Matrix {
     combos: Vec<Combo>,
+    /// Combinations that ship but cannot host a test binary; lint-only.
+    lib_only: Vec<Combo>,
 }
 
 impl Default for Matrix {
@@ -34,7 +36,18 @@ impl Matrix {
             }
         }
 
-        Self { combos }
+        // The relay builds with no curve at all: signature checking is then
+        // impossible, and `VerifyPolicy::Reject` fails closed. A consumer can
+        // select this, so it must be built here — it was the absence of this
+        // row that let the curve-free path go unchecked. It is lint-only
+        // because the relay's dev-dependencies pin a curve, which cargo
+        // unifies onto the library under test.
+        let mut lib_only = Vec::new();
+        for json in ["serde", "bourne"] {
+            lib_only.push(Combo::new("nostro2-relay", &["rustls-ring", json]));
+        }
+
+        Self { combos, lib_only }
     }
 
     #[cfg(test)]
@@ -42,12 +55,20 @@ impl Matrix {
         &self.combos
     }
 
+    #[cfg(test)]
+    pub fn lib_only(&self) -> &[Combo] {
+        &self.lib_only
+    }
+
     /// Every combination paired with every task, in run order.
     pub fn jobs(&self) -> Vec<(Combo, Task)> {
-        let mut jobs = Vec::with_capacity(self.combos.len() * 2);
+        let mut jobs = Vec::with_capacity(self.combos.len() * 2 + self.lib_only.len());
         for combo in &self.combos {
             jobs.push((combo.clone(), Task::Clippy));
             jobs.push((combo.clone(), Task::Test));
+        }
+        for combo in &self.lib_only {
+            jobs.push((combo.clone(), Task::ClippyLib));
         }
         jobs
     }
@@ -92,6 +113,37 @@ mod tests {
                     "{package} never gets built with {json}"
                 );
             }
+        }
+    }
+
+    /// The relay ships in a curve-free configuration where it cannot verify
+    /// a signature. That build must be exercised, or its fail-closed
+    /// behaviour is only a claim.
+    #[test]
+    fn the_matrix_covers_the_curve_free_relay() {
+        let matrix = Matrix::new();
+        assert!(
+            matrix.lib_only().iter().any(|c| {
+                c.package() == "nostro2-relay"
+                    && !c.feature_list().contains("k256")
+                    && !c.feature_list().contains("secp256k1")
+            }),
+            "the curve-free relay is never built, so its verifier can fail open unnoticed"
+        );
+    }
+
+    #[test]
+    fn every_lib_only_combination_is_linted() {
+        let matrix = Matrix::new();
+        for combo in matrix.lib_only() {
+            assert!(
+                matrix
+                    .jobs()
+                    .iter()
+                    .any(|(c, t)| c.label() == combo.label() && *t == Task::ClippyLib),
+                "{} is declared but never run",
+                combo.label()
+            );
         }
     }
 
@@ -151,6 +203,22 @@ mod tests {
     #[test]
     fn every_combination_runs_both_tasks() {
         let matrix = Matrix::new();
-        assert_eq!(matrix.jobs().len(), matrix.combos().len() * 2);
+        for combo in matrix.combos() {
+            for task in [Task::Clippy, Task::Test] {
+                assert!(
+                    matrix
+                        .jobs()
+                        .iter()
+                        .any(|(c, t)| c.label() == combo.label() && *t == task),
+                    "{} never runs {}",
+                    combo.label(),
+                    task.name()
+                );
+            }
+        }
+        assert_eq!(
+            matrix.jobs().len(),
+            matrix.combos().len() * 2 + matrix.lib_only().len()
+        );
     }
 }
