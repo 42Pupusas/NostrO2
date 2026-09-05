@@ -951,8 +951,17 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while std::time::Instant::now() < deadline {
             if ports.inbound.pop() == Some(DriverEvent::Exhausted) {
-                assert!(ports.guard.is_finished());
-                return;
+                // `Exhausted` is announced from the driver thread, which then
+                // returns. Observing the event therefore does not mean the
+                // thread has finished yet, so wait for it rather than racing
+                // the last few instructions of its exit.
+                while std::time::Instant::now() < deadline {
+                    if ports.guard.is_finished() {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                panic!("the driver announced Exhausted but its thread never ended");
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
