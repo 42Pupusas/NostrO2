@@ -7,6 +7,7 @@
     clippy::nursery
 )]
 pub(crate) mod json;
+pub(crate) mod redact;
 mod nip_104;
 mod nip_17;
 mod nip_44;

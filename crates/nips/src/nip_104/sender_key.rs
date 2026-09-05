@@ -59,7 +59,7 @@ const SENDER_KEY_KDF_SALT: &[u8] = b"ndr-sender-key-v1";
 /// Chain keys are stored as 64-char hex to match the crate's `SessionState`
 /// convention (the reference stores raw bytes; the wire `SenderKeyDistribution`
 /// is where the hex/byte boundary lives).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SenderKeyState {
     /// Identifies which chain this is; rotates on membership/key change.
     pub key_id: u32,
@@ -69,6 +69,20 @@ pub struct SenderKeyState {
     iteration: u32,
     /// Skipped message keys (index → key hex) for out-of-order delivery.
     skipped_message_keys: BTreeMap<u32, String>,
+}
+
+impl std::fmt::Debug for SenderKeyState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SenderKeyState")
+            .field("key_id", &self.key_id)
+            .field("chain_key", &crate::redact::Secret)
+            .field("iteration", &self.iteration)
+            .field(
+                "skipped_message_keys",
+                &crate::redact::SecretCount(self.skipped_message_keys.len()),
+            )
+            .finish()
+    }
 }
 
 /// Scrub the chain key and every banked skipped message key on drop.
@@ -95,12 +109,21 @@ pub struct SenderKeyEncryptPlan {
 }
 
 /// Result of [`SenderKeyState::plan_decrypt`] — apply to commit.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SenderKeyDecryptPlan {
     /// The state after this decryption.
     pub next_state: SenderKeyState,
     /// Recovered plaintext.
     pub plaintext: Vec<u8>,
+}
+
+impl std::fmt::Debug for SenderKeyDecryptPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SenderKeyDecryptPlan")
+            .field("next_state", &self.next_state)
+            .field("plaintext", &crate::redact::Plaintext(self.plaintext.len()))
+            .finish()
+    }
 }
 
 impl SenderKeyState {

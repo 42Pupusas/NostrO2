@@ -38,7 +38,7 @@ use nostro2_traits::NostrKeypair;
 type Result<T> = std::result::Result<T, Nip104Error>;
 
 /// A message successfully decrypted by [`SessionManager::process_event`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ReceivedMessage {
     /// The peer (owner) public key the session belongs to.
     pub peer: String,
@@ -48,10 +48,30 @@ pub struct ReceivedMessage {
     pub plaintext: Vec<u8>,
 }
 
+impl std::fmt::Debug for ReceivedMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReceivedMessage")
+            .field("peer", &self.peer)
+            .field("device_id", &self.device_id)
+            .field("plaintext", &crate::redact::Plaintext(self.plaintext.len()))
+            .finish()
+    }
+}
+
 /// All sessions we hold for a single peer, one per device.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct PeerRecord<K: NostrKeypair> {
     devices: BTreeMap<String, Session<K>>,
+}
+
+/// Written by hand rather than derived so the impl does not demand
+/// `K: Debug`, which would make redaction depend on the caller's key type.
+impl<K: NostrKeypair> std::fmt::Debug for PeerRecord<K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PeerRecord")
+            .field("devices", &self.devices)
+            .finish()
+    }
 }
 
 impl<K: NostrKeypair> Default for PeerRecord<K> {
@@ -81,13 +101,26 @@ type SessionKey = (String, String);
 /// O(log n), and a foreign sender misses instantly. The index is refreshed
 /// from a session's accepted set whenever it is installed or advances on
 /// receive.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SessionManager<K: NostrKeypair> {
     identity: K,
     our_pubkey: String,
     peers: BTreeMap<String, PeerRecord<K>>,
     /// peer DH sender key (x-only hex) → the session that accepts it.
     sender_index: BTreeMap<String, SessionKey>,
+}
+
+/// The identity keypair is never rendered: a manager is exactly the kind of
+/// object an application logs wholesale when a session misbehaves.
+impl<K: NostrKeypair> std::fmt::Debug for SessionManager<K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionManager")
+            .field("identity", &crate::redact::Secret)
+            .field("our_pubkey", &self.our_pubkey)
+            .field("peers", &self.peers)
+            .field("sender_index", &self.sender_index)
+            .finish()
+    }
 }
 
 impl<K: NostrKeypair> SessionManager<K> {
@@ -430,6 +463,37 @@ mod tests {
         assert_eq!(alice2.process_event(&up2[0]).unwrap().plaintext, b"again");
         let reply = alice2.send(bob.our_pubkey(), b"hi back", NOW).unwrap();
         assert_eq!(bob.process_event(&reply[0]).unwrap().plaintext, b"hi back");
+    }
+
+    /// A manager owns the long-term identity key and every live ratchet, so
+    /// it is the single most dangerous object to log. Neither its identity
+    /// secret nor decrypted plaintext may survive a Debug render.
+    #[test]
+    fn debug_never_renders_manager_secrets() {
+        let alice_identity = ident(0x61);
+        let identity_secret = alice_identity.secret_key();
+        let mut alice = SessionManager::new(alice_identity);
+        let mut bob = SessionManager::new(ident(0x62));
+
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let response = bob.accept_invite(&invite, None, NOW).unwrap();
+        alice.receive_invite_response(&invite, &response).unwrap();
+
+        let outbound = bob.send(alice.our_pubkey(), b"private message body", NOW).unwrap();
+        let received = alice.process_event(&outbound[0]).expect("alice decrypts");
+
+        let rendered = format!("{alice:?}{received:?}");
+        assert!(
+            !rendered.contains(identity_secret.as_str()),
+            "Debug leaked the identity secret: {rendered}"
+        );
+        assert!(
+            !rendered.contains("private message body"),
+            "Debug leaked plaintext: {rendered}"
+        );
+        assert!(rendered.contains("<redacted>"), "got {rendered}");
+        // Routing data stays legible so the render is still worth printing.
+        assert!(rendered.contains(bob.our_pubkey()));
     }
 
     #[test]

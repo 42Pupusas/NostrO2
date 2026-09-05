@@ -155,12 +155,21 @@ impl From<base64::DecodeError> for Nip104Error {
 type Result<T> = std::result::Result<T, Nip104Error>;
 
 /// A persisted ephemeral keypair: x-only public key plus its 32-byte secret.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct KeyPairBytes {
     /// x-only public key, 64-char lowercase hex.
     pub public_key: String,
     /// raw secret key, 64-char lowercase hex.
     pub private_key: String,
+}
+
+impl std::fmt::Debug for KeyPairBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeyPairBytes")
+            .field("public_key", &self.public_key)
+            .field("private_key", &crate::redact::Secret)
+            .finish()
+    }
 }
 
 impl KeyPairBytes {
@@ -206,10 +215,21 @@ pub struct Header {
 }
 
 /// Per-sender map of skipped message keys (index → 32-byte key, hex).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct SkippedKeysEntry {
     /// message index → message key (hex).
     pub message_keys: BTreeMap<u32, String>,
+}
+
+impl std::fmt::Debug for SkippedKeysEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SkippedKeysEntry")
+            .field(
+                "message_keys",
+                &crate::redact::SecretCount(self.message_keys.len()),
+            )
+            .finish()
+    }
 }
 
 /// Scrub every banked message key on drop.
@@ -226,7 +246,7 @@ impl Drop for SkippedKeysEntry {
 /// Held in memory and cloned for the plan/apply transaction model. JSON
 /// persistence is a separate concern layered on later; the wire-critical
 /// [`Header`] is the only type with a fixed external encoding.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SessionState {
     /// Root chain key (hex).
     pub root_key: String,
@@ -252,6 +272,49 @@ pub struct SessionState {
     pub previous_sending_chain_message_count: u32,
     /// Skipped message keys, keyed by sender DH pubkey (hex).
     pub skipped_keys: BTreeMap<String, SkippedKeysEntry>,
+}
+
+impl std::fmt::Debug for SessionState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionState")
+            .field("root_key", &crate::redact::Secret)
+            .field(
+                "their_current_nostr_public_key",
+                &self.their_current_nostr_public_key,
+            )
+            .field(
+                "their_next_nostr_public_key",
+                &self.their_next_nostr_public_key,
+            )
+            .field("our_previous_nostr_key", &self.our_previous_nostr_key)
+            .field("our_current_nostr_key", &self.our_current_nostr_key)
+            .field("our_next_nostr_key", &self.our_next_nostr_key)
+            .field(
+                "receiving_chain_key",
+                &crate::redact::OptionalSecret(self.receiving_chain_key.is_some()),
+            )
+            .field(
+                "sending_chain_key",
+                &crate::redact::OptionalSecret(self.sending_chain_key.is_some()),
+            )
+            .field(
+                "sending_chain_message_number",
+                &self.sending_chain_message_number,
+            )
+            .field(
+                "receiving_chain_message_number",
+                &self.receiving_chain_message_number,
+            )
+            .field(
+                "previous_sending_chain_message_count",
+                &self.previous_sending_chain_message_count,
+            )
+            .field(
+                "skipped_keys",
+                &crate::redact::SecretCount(self.skipped_keys.len()),
+            )
+            .finish()
+    }
 }
 
 /// Scrub the chain/root secrets on drop. `our_*_nostr_key` (`KeyPairBytes`)
@@ -292,11 +355,21 @@ pub(crate) enum HeaderTarget {
 
 /// A 1:1 double-ratchet session. Generic over the in-process keypair type `K`
 /// so it works with the production `K256Keypair` and any test signer alike.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Session<K: NostrKeypair> {
     /// The serializable ratchet state.
     pub state: SessionState,
     _marker: std::marker::PhantomData<fn() -> K>,
+}
+
+/// Written by hand rather than derived so the impl does not demand
+/// `K: Debug`, and so the redacted [`SessionState`] impl is what renders.
+impl<K: NostrKeypair> std::fmt::Debug for Session<K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("state", &self.state)
+            .finish()
+    }
 }
 
 impl<K: NostrKeypair> Session<K> {
@@ -1165,6 +1238,63 @@ mod tests {
             bob.plan_receive(&envelope),
             Err(Nip104Error::UnexpectedSender)
         ));
+    }
+
+    /// Every secret-bearing NIP-104 type must keep its key material out of
+    /// `Debug`. The check is a sentinel search over the *rendered* string:
+    /// a future field added to any of these structs is caught by the same
+    /// assertion, which a per-field test would miss.
+    #[test]
+    fn debug_never_renders_ratchet_secrets() {
+        let alice_secret = [0x11_u8; 32];
+        let bob_secret = [0x22_u8; 32];
+        let alice_pub = K::from_secret_bytes(&alice_secret).unwrap().pubkey_bytes();
+        let bob_pub = K::from_secret_bytes(&bob_secret).unwrap().pubkey_bytes();
+        let shared = [0x33_u8; 32];
+
+        let mut alice =
+            Session::<K>::new_initiator(&bob_pub, &alice_secret, &shared).unwrap();
+        let mut bob = Session::<K>::new_responder(&alice_pub, &bob_secret, &shared).unwrap();
+
+        // Drive real traffic so every secret-bearing field is populated:
+        // chain keys, a previous DH key, and a banked skipped key.
+        let (an, env1) = alice.plan_send(b"one").unwrap();
+        alice.apply(an);
+        let (an, _env2) = alice.plan_send(b"two").unwrap();
+        alice.apply(an);
+        let (an, env3) = alice.plan_send(b"three").unwrap();
+        alice.apply(an);
+        let (bn, _) = bob.plan_receive(&env1).unwrap();
+        bob.apply(bn);
+        // Skipping env2 banks its message key in `skipped_keys`.
+        let (bn, _) = bob.plan_receive(&env3).unwrap();
+        bob.apply(bn);
+        assert!(
+            !bob.state.skipped_keys.is_empty(),
+            "test must actually populate a skipped key"
+        );
+
+        let secrets = [
+            alice_secret.to_hex(),
+            bob_secret.to_hex(),
+            shared.to_hex(),
+            bob.state.root_key.clone(),
+            bob.state.receiving_chain_key.clone().unwrap_or_default(),
+            alice.state.sending_chain_key.clone().unwrap_or_default(),
+            alice.state.our_next_nostr_key.private_key.clone(),
+        ];
+
+        let rendered = format!("{alice:?}{bob:?}{:?}", bob.state.skipped_keys);
+        for secret in &secrets {
+            assert!(!secret.is_empty(), "sentinel secret must be non-empty");
+            assert!(
+                !rendered.contains(secret.as_str()),
+                "Debug leaked a secret: {rendered}"
+            );
+        }
+        assert!(rendered.contains("<redacted>"), "got {rendered}");
+        // Non-secret routing data stays visible, or the output is useless.
+        assert!(rendered.contains(&alice.state.our_next_nostr_key.public_key));
     }
 
     #[test]

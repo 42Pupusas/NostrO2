@@ -52,7 +52,12 @@ pub const GROUP_CHAT_MESSAGE_KIND: u32 = 14;
 /// JSON field names are **camelCase** to match the reference
 /// `SenderKeyDistribution` byte-for-byte on the wire; `chain_key` is
 /// 64-char hex.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// The `chain_key` is live key material: anyone holding it can decrypt every
+/// message the chain produces from `iteration` onward. `Debug` therefore
+/// redacts it, and callers must treat the serialized form as a secret that
+/// only travels inside an authenticated pairwise session.
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(
     feature = "bourne",
     derive(json_bourne::FromJson, json_bourne::ToJson)
@@ -77,6 +82,19 @@ pub struct SenderKeyDistribution {
     pub created_at: i64,
 }
 
+impl std::fmt::Debug for SenderKeyDistribution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SenderKeyDistribution")
+            .field("group_id", &self.group_id)
+            .field("key_id", &self.key_id)
+            .field("sender_event_pubkey", &self.sender_event_pubkey)
+            .field("chain_key", &crate::redact::Secret)
+            .field("iteration", &self.iteration)
+            .field("created_at", &self.created_at)
+            .finish()
+    }
+}
+
 /// A published one-to-many group message. The `sender_event_pubkey`
 /// locates the receiving chain; `key_id` + `message_number` index it.
 /// `ciphertext` is the base64 NIP-44 v2 payload from the chain.
@@ -97,11 +115,21 @@ pub struct GroupSenderKeyMessage {
 
 /// Our own sending side for one group: the chain plus the sender-event keypair
 /// it is published/signed under.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct SendingChain {
     sender_event_pubkey: String,
     sender_event_secret: [u8; 32],
     state: SenderKeyState,
+}
+
+impl std::fmt::Debug for SendingChain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SendingChain")
+            .field("sender_event_pubkey", &self.sender_event_pubkey)
+            .field("sender_event_secret", &crate::redact::Secret)
+            .field("state", &self.state)
+            .finish()
+    }
 }
 
 /// Scrub the raw sender-event secret on drop. `state` (a [`SenderKeyState`])
@@ -128,7 +156,7 @@ struct GroupRecord {
 /// ([`SenderKeyState::key_id`], [`SenderKeyState::chain_key_hex`],
 /// [`SenderKeyState::iteration`], [`SenderKeyState::skipped_keys`]) and
 /// revive it with [`SenderKeyState::from_parts`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SendingChainSnapshot {
     /// The per-group sender-event pubkey our outer events are signed under.
     pub sender_event_pubkey: String,
@@ -136,6 +164,16 @@ pub struct SendingChainSnapshot {
     pub sender_event_secret: [u8; 32],
     /// The current sending chain state.
     pub state: SenderKeyState,
+}
+
+impl std::fmt::Debug for SendingChainSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SendingChainSnapshot")
+            .field("sender_event_pubkey", &self.sender_event_pubkey)
+            .field("sender_event_secret", &crate::redact::Secret)
+            .field("state", &self.state)
+            .finish()
+    }
 }
 
 /// Scrub the raw sender-event secret on drop. `state` scrubs itself.
@@ -159,7 +197,7 @@ pub struct GroupSnapshot {
 }
 
 /// A group message decrypted by [`GroupManager::decrypt`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct GroupReceivedMessage {
     /// The group it belongs to.
     pub group_id: String,
@@ -169,11 +207,21 @@ pub struct GroupReceivedMessage {
     pub plaintext: Vec<u8>,
 }
 
+impl std::fmt::Debug for GroupReceivedMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GroupReceivedMessage")
+            .field("group_id", &self.group_id)
+            .field("sender_event_pubkey", &self.sender_event_pubkey)
+            .field("plaintext", &crate::redact::Plaintext(self.plaintext.len()))
+            .finish()
+    }
+}
+
 /// Pure, in-memory group transport state machine.
 ///
 /// Generic over the in-process keypair `K`, matching [`SenderKeyState`] and
 /// [`crate::nip_104::SessionManager`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GroupManager<K: NostrKeypair> {
     our_pubkey: String,
     groups: BTreeMap<String, GroupRecord>,
@@ -182,6 +230,18 @@ pub struct GroupManager<K: NostrKeypair> {
     /// the right chain by its author pubkey alone.
     sender_to_group: BTreeMap<String, String>,
     _marker: std::marker::PhantomData<fn() -> K>,
+}
+
+/// Written by hand rather than derived so the impl does not demand
+/// `K: Debug`; the redacted `GroupRecord` fields are what render.
+impl<K: NostrKeypair> std::fmt::Debug for GroupManager<K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GroupManager")
+            .field("our_pubkey", &self.our_pubkey)
+            .field("groups", &self.groups)
+            .field("sender_to_group", &self.sender_to_group)
+            .finish()
+    }
 }
 
 impl<K: NostrKeypair> GroupManager<K> {
@@ -580,6 +640,52 @@ mod tests {
 
     fn mgr(id: &str) -> GroupManager<K> {
         GroupManager::<K>::new(id.to_owned())
+    }
+
+    /// A distribution *is* the chain seed, and a manager owns both the seed
+    /// and the sender-event secret. Neither may appear in a Debug render, and
+    /// decrypted group plaintext must not either.
+    #[test]
+    fn debug_never_renders_group_secrets() {
+        let mut alice = mgr("alice");
+        let mut bob = mgr("bob");
+
+        let dist = alice.rotate_sending_chain("group-1", 1, 1_700_000_000).unwrap();
+        let chain_key = dist.chain_key.clone();
+        bob.apply_distribution(&dist).unwrap();
+
+        let event = alice
+            .encrypt_to_event("group-1", b"group secret text", 1_700_000_000)
+            .unwrap();
+        let received = bob.decrypt_event(&event).unwrap().expect("bob decrypts");
+
+        let rendered = format!("{dist:?}{alice:?}{bob:?}{received:?}");
+        assert!(
+            !rendered.contains(chain_key.as_str()),
+            "Debug leaked the chain key: {rendered}"
+        );
+        assert!(
+            !rendered.contains("group secret text"),
+            "Debug leaked group plaintext: {rendered}"
+        );
+        assert!(rendered.contains("<redacted>"), "got {rendered}");
+        // Routing identifiers stay visible.
+        assert!(rendered.contains("group-1"));
+        assert!(rendered.contains(&dist.sender_event_pubkey));
+    }
+
+    /// A snapshot exists to be persisted, which is exactly when it is most
+    /// likely to be dumped into a log.
+    #[test]
+    fn debug_never_renders_snapshot_secrets() {
+        let mut alice = mgr("alice");
+        let dist = alice.rotate_sending_chain("group-2", 7, 1_700_000_000).unwrap();
+        let snapshots = alice.snapshot();
+
+        let rendered = format!("{snapshots:?}");
+        assert!(!rendered.contains(dist.chain_key.as_str()), "got {rendered}");
+        assert!(rendered.contains("<redacted>"), "got {rendered}");
+        assert!(rendered.contains("group-2"));
     }
 
     #[test]

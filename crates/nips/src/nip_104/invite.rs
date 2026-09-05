@@ -77,7 +77,7 @@ struct AcceptPayload {
 /// The unsigned inner event carried inside the envelope. Mirrors the
 /// reference's `{ pubkey, content, created_at }` shape — `pubkey` is the
 /// invitee's identity key (which doubles as their device id).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(
     feature = "bourne",
     derive(json_bourne::FromJson, json_bourne::ToJson)
@@ -87,6 +87,16 @@ struct InnerEvent {
     pubkey: String,
     content: String,
     created_at: i64,
+}
+
+impl std::fmt::Debug for InnerEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InnerEvent")
+            .field("pubkey", &self.pubkey)
+            .field("content", &crate::redact::Secret)
+            .field("created_at", &self.created_at)
+            .finish()
+    }
 }
 
 /// What [`Invite::receive`] recovers from an accepted invite.
@@ -103,7 +113,7 @@ pub struct InviteResponse {
 /// A double-ratchet invite: the inviter's ephemeral pubkey and the shared
 /// "link" secret. The ephemeral *secret* is present only on the inviter's own
 /// copy (it is needed to receive responses).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Invite {
     /// Inviter's ephemeral public key (x-only hex).
     pub inviter_ephemeral_pubkey: String,
@@ -115,6 +125,21 @@ pub struct Invite {
     pub inviter_ephemeral_privkey: Option<String>,
     /// Optional device id (the `d`-tag suffix on a published invite).
     pub device_id: Option<String>,
+}
+
+impl std::fmt::Debug for Invite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Invite")
+            .field("inviter_ephemeral_pubkey", &self.inviter_ephemeral_pubkey)
+            .field("shared_secret", &crate::redact::Secret)
+            .field("inviter", &self.inviter)
+            .field(
+                "inviter_ephemeral_privkey",
+                &crate::redact::OptionalSecret(self.inviter_ephemeral_privkey.is_some()),
+            )
+            .field("device_id", &self.device_id)
+            .finish()
+    }
 }
 
 /// Scrub the ephemeral secret (when present) on drop. `shared_secret` is not
@@ -506,6 +531,48 @@ mod tests {
         let (s4, pt2) = invitee_session.plan_receive(&env2).unwrap();
         invitee_session.apply(s4);
         assert_eq!(pt2, b"hello invitee");
+    }
+
+    /// An invite carries the link secret and (inviter-side) the ephemeral
+    /// secret; neither may reach a log. The invitee's session material behind
+    /// the manager must stay redacted too.
+    #[test]
+    fn debug_never_renders_invite_secrets() {
+        let inviter_id = ident(0x71);
+        let invitee_id = ident(0x72);
+
+        let invite = Invite::create_new::<K>(&inviter_id.public_key(), Some("dev1")).unwrap();
+        let shared_secret = invite.shared_secret.clone();
+        let ephemeral_secret = invite
+            .inviter_ephemeral_privkey
+            .clone()
+            .expect("inviter copy holds the ephemeral secret");
+
+        let (session, response) = invite
+            .accept::<K>(&invitee_id, None, 1_700_000_000)
+            .unwrap();
+
+        let rendered = format!("{invite:?}{session:?}");
+        for secret in [&shared_secret, &ephemeral_secret] {
+            assert!(
+                !rendered.contains(secret.as_str()),
+                "Debug leaked an invite secret: {rendered}"
+            );
+        }
+        assert!(rendered.contains("<redacted>"), "got {rendered}");
+        // The public ephemeral key is routing data and must stay legible.
+        assert!(rendered.contains(&invite.inviter_ephemeral_pubkey));
+
+        // The response envelope is public wire data, but the inner event's
+        // encrypted content must not be echoed through a Debug render.
+        let inner = InnerEvent {
+            pubkey: invitee_id.public_key(),
+            content: response.content.clone(),
+            created_at: 1_700_000_000,
+        };
+        let inner_rendered = format!("{inner:?}");
+        assert!(!inner_rendered.contains(response.content.as_str()));
+        assert!(inner_rendered.contains(&invitee_id.public_key()));
     }
 
     #[test]
