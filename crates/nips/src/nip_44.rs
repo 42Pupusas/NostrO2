@@ -107,7 +107,26 @@ pub const VERSION_V2: u8 = 0x02;
 /// Produced by nostro2-nips <= 0.3.0. **Not** spec-compliant and not
 /// interoperable, but retained for decrypt so existing stored data and old
 /// peers keep working. New messages are never written in this format.
+///
+/// # Security
+///
+/// The legacy tag covers the ciphertext only, **not** the nonce, so an
+/// attacker who can edit a stored payload can change the nonce and alter the
+/// decrypted bytes while the tag still verifies. Padding and UTF-8 checks
+/// reject most such edits, but that is not authentication. This format is
+/// therefore not decrypted by [`Nip44::nip_44_decrypt`]; migration must go
+/// through [`Nip44::nip_44_decrypt_legacy`], which states the weakness in its
+/// name and its documentation.
 pub const VERSION_LEGACY: u8 = 0x31;
+
+/// Largest base64 payload accepted before decoding.
+///
+/// A v2 payload tops out at 65603 decoded bytes, so anything larger cannot be
+/// valid. Bounding the *encoded* length first means a hostile payload cannot
+/// make us allocate for a megabyte before we discover it is malformed.
+/// base64 expands by 4/3 with padding; the small slack keeps the check on the
+/// safe side of the arithmetic.
+pub const MAX_PAYLOAD_B64: usize = (65603_usize * 4).div_ceil(3) + 4;
 
 /// Per-message key material derived from the conversation key and nonce
 /// (NIP-44 `get_message_keys`).
@@ -174,12 +193,17 @@ pub trait Nip44: nostro2::NostrKeypair {
         Ok(payload.into())
     }
 
-    /// Decrypts a NIP-44 payload from `peer_pubkey`, dispatching on the
-    /// version byte: `0x02` (spec v2) or `0x31` (legacy nostro2).
+    /// Decrypts a **NIP-44 v2** payload from `peer_pubkey`.
+    ///
+    /// Only version `0x02` is accepted. The legacy `0x31` format does not
+    /// authenticate its nonce, so it is not decrypted here; use
+    /// [`nip_44_decrypt_legacy`](Self::nip_44_decrypt_legacy) to migrate old
+    /// data, having first established the payload's integrity by other means.
     ///
     /// # Errors
-    /// - `UnknownVersion`: leading `#` flag or an unrecognised version byte.
-    /// - `MacMismatch`: v2 authentication tag did not verify.
+    /// - `UnknownVersion`: leading `#` flag, the legacy version, or an
+    ///   unrecognised version byte.
+    /// - `MacMismatch`: authentication tag did not verify.
     /// - `Base64DecodingError` / `InvalidLength` / `InvalidPrefixLen`: malformed payload.
     /// - `FromUtf8Error`: decrypted bytes are not valid UTF-8.
     fn nip_44_decrypt<'a>(
@@ -187,31 +211,78 @@ pub trait Nip44: nostro2::NostrKeypair {
         payload: &'a str,
         peer_pubkey: &'a str,
     ) -> Result<std::borrow::Cow<'a, str>, Nip44Error> {
+        let mut decoded = Self::decode_payload(payload)?;
+        let version = *decoded.first().ok_or(Nip44Error::InvalidLength)?;
+        if version != VERSION_V2 {
+            decoded.zeroize();
+            return Err(Nip44Error::UnknownVersion(version));
+        }
+        let shared = self.shared_secret(peer_pubkey)?;
+        let conversation_key = Self::conversation_key_v2(shared)?;
+        let plaintext = Self::decrypt_v2(&conversation_key, &decoded)?;
+        decoded.zeroize();
+        Ok(plaintext.into())
+    }
+
+    /// Decrypts a **legacy** (`0x31`) payload produced by nostro2-nips <= 0.3.0.
+    ///
+    /// Separate from [`nip_44_decrypt`](Self::nip_44_decrypt) because the
+    /// format is weaker, and that difference should be visible at the call
+    /// site rather than hidden behind version dispatch.
+    ///
+    /// # Security
+    ///
+    /// The legacy MAC covers only the ciphertext. An attacker who can modify a
+    /// stored payload can change its nonce and so change the plaintext without
+    /// invalidating the tag. Use this only on data whose integrity is already
+    /// established — for example a payload carried in a signed event whose
+    /// signature you verified against the expected author — and re-encrypt the
+    /// result with [`nip_44_encrypt`](Self::nip_44_encrypt).
+    ///
+    /// # Errors
+    /// - `UnknownVersion`: the payload is not in the legacy format.
+    /// - `MacMismatch`: the ciphertext tag did not verify.
+    /// - `Base64DecodingError` / `InvalidLength` / `InvalidPrefixLen`: malformed payload.
+    /// - `FromUtf8Error`: decrypted bytes are not valid UTF-8.
+    fn nip_44_decrypt_legacy<'a>(
+        &self,
+        payload: &'a str,
+        peer_pubkey: &'a str,
+    ) -> Result<std::borrow::Cow<'a, str>, Nip44Error> {
+        let mut decoded = Self::decode_payload(payload)?;
+        let version = *decoded.first().ok_or(Nip44Error::InvalidLength)?;
+        if version != VERSION_LEGACY {
+            decoded.zeroize();
+            return Err(Nip44Error::UnknownVersion(version));
+        }
+        let shared = self.shared_secret(peer_pubkey)?;
+        let conversation_key = Self::derive_conversation_key_legacy(shared, b"nip44-v2")?;
+        let plaintext = Self::decrypt_legacy(&conversation_key, &decoded)?;
+        decoded.zeroize();
+        Ok(plaintext.into())
+    }
+
+    /// Reject and decode an untrusted payload.
+    ///
+    /// The size check happens on the encoded input, before any allocation, so
+    /// an oversized payload costs a length comparison rather than a decode.
+    ///
+    /// # Errors
+    /// - `UnknownVersion`: the reserved `#` flag for a future non-base64 encoding.
+    /// - `InvalidLength`: empty, or larger than [`MAX_PAYLOAD_B64`].
+    /// - `Base64DecodingError`: not valid base64.
+    fn decode_payload(payload: &str) -> Result<zeroize::Zeroizing<Vec<u8>>, Nip44Error> {
         // A leading '#' is the spec's reserved flag for a future non-base64
         // encoding; we must report it as unsupported rather than a b64 error.
         if payload.as_bytes().first() == Some(&b'#') {
             return Err(Nip44Error::UnknownVersion(b'#'));
         }
-        let mut decoded = zeroize::Zeroizing::new(general_purpose::STANDARD.decode(payload)?);
-        let version = *decoded.first().ok_or(Nip44Error::InvalidLength)?;
-        let shared = self.shared_secret(peer_pubkey)?;
-
-        let plaintext = match version {
-            VERSION_V2 => {
-                let conversation_key = Self::conversation_key_v2(shared)?;
-                Self::decrypt_v2(&conversation_key, &decoded)?
-            }
-            VERSION_LEGACY => {
-                let conversation_key = Self::derive_conversation_key_legacy(shared, b"nip44-v2")?;
-                Self::decrypt_legacy(&conversation_key, &decoded)?
-            }
-            other => {
-                decoded.zeroize();
-                return Err(Nip44Error::UnknownVersion(other));
-            }
-        };
-        decoded.zeroize();
-        Ok(plaintext.into())
+        if payload.is_empty() || payload.len() > MAX_PAYLOAD_B64 {
+            return Err(Nip44Error::InvalidLength);
+        }
+        Ok(zeroize::Zeroizing::new(
+            general_purpose::STANDARD.decode(payload)?,
+        ))
     }
 
     // ── NIP-44 v2 (spec-compliant) ────────────────────────────────────
@@ -490,7 +561,9 @@ pub trait Nip44: nostro2::NostrKeypair {
     /// - `InvalidPrefixLen`: length prefix exceeds available bytes.
     /// - `FromUtf8Error`: plaintext not valid UTF-8.
     fn decrypt_legacy(conversation_key: &[u8; 32], decoded: &[u8]) -> Result<String, Nip44Error> {
-        if decoded.len() < 1 + 12 + 32 {
+        // Lower bound: version + nonce + tag. Upper bound mirrors v2, so a
+        // legacy payload cannot be used to sidestep the v2 size ceiling.
+        if !(1 + 12 + 32..=65603).contains(&decoded.len()) {
             return Err(Nip44Error::InvalidLength);
         }
         let nonce: [u8; 12] = decoded[1..13].try_into()?;
@@ -510,7 +583,9 @@ pub trait Nip44: nostro2::NostrKeypair {
             return Err(Nip44Error::InvalidLength);
         }
         let len = u16::from_be_bytes([buffer[0], buffer[1]]) as usize;
-        if len > buffer.len() - 2 {
+        // A zero length is not a valid message; the old code accepted it and
+        // returned an empty string.
+        if len == 0 || len > buffer.len() - 2 {
             return Err(Nip44Error::InvalidPrefixLen);
         }
         Ok(std::str::from_utf8(&buffer[2..2 + len])?.to_string())
@@ -691,11 +766,92 @@ mod tests {
         let tag: [u8; 32] = mac.finalize().into_bytes().into();
         let legacy_payload = Tester::base64_encode_params(b"1", &nonce, &padded, &tag);
 
-        // The receiver decrypts it through the dispatching API.
+        // The migration API decrypts it; the ordinary one refuses.
         let out = receiver
-            .nip_44_decrypt(&legacy_payload, &sender_pk)
+            .nip_44_decrypt_legacy(&legacy_payload, &sender_pk)
             .unwrap();
         assert_eq!(out, "legacy data at rest");
+        assert!(matches!(
+            receiver.nip_44_decrypt(&legacy_payload, &sender_pk),
+            Err(Nip44Error::UnknownVersion(VERSION_LEGACY))
+        ));
+    }
+
+    /// The legacy format must not be reachable from the ordinary decrypt path,
+    /// because its MAC does not cover the nonce. Callers migrating old data
+    /// have to say so explicitly.
+    #[test]
+    fn legacy_is_not_accepted_by_the_v2_api() {
+        let sender = Tester::generate();
+        let receiver = Tester::generate();
+        let sender_pk = sender.public_key();
+        let mut raw = vec![VERSION_LEGACY];
+        raw.extend_from_slice(&[0_u8; 80]);
+        let payload = general_purpose::STANDARD.encode(&raw);
+        assert!(matches!(
+            receiver.nip_44_decrypt(&payload, &sender_pk),
+            Err(Nip44Error::UnknownVersion(VERSION_LEGACY))
+        ));
+    }
+
+    /// A v2 payload must not be silently accepted by the legacy migration
+    /// path either: the two formats stay distinct in both directions.
+    #[test]
+    fn the_legacy_api_refuses_a_v2_payload() {
+        let sender = Tester::generate();
+        let receiver = Tester::generate();
+        let receiver_pk = receiver.public_key();
+        let sender_pk = sender.public_key();
+        let ciphertext = sender.nip_44_encrypt("modern", &receiver_pk).unwrap();
+        assert!(matches!(
+            receiver.nip_44_decrypt_legacy(&ciphertext, &sender_pk),
+            Err(Nip44Error::UnknownVersion(VERSION_V2))
+        ));
+    }
+
+    /// An oversized payload is refused on its encoded length, before it is
+    /// decoded into a buffer proportional to the attacker's input.
+    #[test]
+    fn an_oversized_payload_is_rejected_before_decoding() {
+        let sender = Tester::generate();
+        let receiver = Tester::generate();
+        let sender_pk = sender.public_key();
+
+        let huge = "A".repeat(MAX_PAYLOAD_B64 + 1);
+        assert!(matches!(
+            receiver.nip_44_decrypt(&huge, &sender_pk),
+            Err(Nip44Error::InvalidLength)
+        ));
+        assert!(matches!(
+            receiver.nip_44_decrypt_legacy(&huge, &sender_pk),
+            Err(Nip44Error::InvalidLength)
+        ));
+
+        // An empty payload is not a valid one either.
+        assert!(matches!(
+            receiver.nip_44_decrypt("", &sender_pk),
+            Err(Nip44Error::InvalidLength)
+        ));
+    }
+
+    /// The largest legal plaintext must still round-trip: the new ceiling
+    /// bounds hostile input without clipping valid messages.
+    #[test]
+    fn the_largest_legal_payload_still_round_trips() {
+        let sender = Tester::generate();
+        let receiver = Tester::generate();
+        let receiver_pk = receiver.public_key();
+        let sender_pk = sender.public_key();
+
+        let plaintext = "a".repeat(65535);
+        let ciphertext = sender.nip_44_encrypt(&plaintext, &receiver_pk).unwrap();
+        assert!(
+            ciphertext.len() <= MAX_PAYLOAD_B64,
+            "a legal payload must fit inside the ceiling: {} > {MAX_PAYLOAD_B64}",
+            ciphertext.len()
+        );
+        let decrypted = receiver.nip_44_decrypt(&ciphertext, &sender_pk).unwrap();
+        assert_eq!(decrypted, plaintext);
     }
 
     /// Legacy (`0x31`) payloads carry a trailing HMAC tag that must actually
@@ -730,8 +886,48 @@ mod tests {
         bytes[ct_start] ^= 0x01;
         let tampered = general_purpose::STANDARD.encode(&bytes);
 
-        let result = receiver.nip_44_decrypt(&tampered, &sender_pk);
+        let result = receiver.nip_44_decrypt_legacy(&tampered, &sender_pk);
         assert!(matches!(result, Err(Nip44Error::MacMismatch)));
+    }
+
+    /// The legacy tag does not cover the nonce, so editing it keeps the tag
+    /// valid. This test records that weakness rather than claiming it is
+    /// fixed: it is why the format is quarantined behind its own method.
+    #[test]
+    fn legacy_nonce_is_not_covered_by_its_mac() {
+        let sender = Tester::generate();
+        let receiver = Tester::generate();
+        let receiver_pk = receiver.public_key();
+        let sender_pk = sender.public_key();
+        let shared = sender.shared_secret(&receiver_pk).unwrap();
+        let conv = Tester::derive_conversation_key_legacy(shared, b"nip44-v2").unwrap();
+
+        let plaintext = b"legacy data at rest";
+        let total = (plaintext.len() + 2).next_power_of_two().max(32);
+        let mut padded = vec![0_u8; total];
+        padded[..2].copy_from_slice(&u16::try_from(plaintext.len()).unwrap().to_be_bytes());
+        padded[2..2 + plaintext.len()].copy_from_slice(plaintext);
+
+        let mut nonce = [0_u8; 12];
+        getrandom::fill(&mut nonce).unwrap();
+        let mut cipher = chacha20::ChaCha20::new_from_slices(conv.as_slice(), &nonce).unwrap();
+        cipher.apply_keystream(&mut padded);
+        let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(conv.as_slice()).unwrap();
+        mac.update(&padded);
+        let tag: [u8; 32] = mac.finalize().into_bytes().into();
+        let payload = Tester::base64_encode_params(b"1", &nonce, &padded, &tag);
+
+        // Flip a nonce byte: the tag still verifies, because it never covered
+        // the nonce. Decryption fails only on the resulting padding garbage.
+        let mut bytes = general_purpose::STANDARD.decode(&payload).unwrap();
+        bytes[1] ^= 0x01;
+        let edited = general_purpose::STANDARD.encode(&bytes);
+
+        let result = receiver.nip_44_decrypt_legacy(&edited, &sender_pk);
+        assert!(
+            !matches!(result, Err(Nip44Error::MacMismatch)),
+            "the legacy MAC is not expected to catch a nonce edit"
+        );
     }
 
     #[test]
