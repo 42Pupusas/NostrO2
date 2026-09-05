@@ -346,13 +346,49 @@ impl<K: NostrKeypair> GroupManager<K> {
     }
 
     /// **Install** a [`SenderKeyDistribution`] received from a member — the
-    /// receiving chain we use to decrypt that sender's group messages. A newer
-    /// distribution for the same sender (same `sender_event_pubkey`) replaces
-    /// the old chain (handles rotation).
+    /// receiving chain we use to decrypt that sender's group messages.
+    ///
+    /// A sender-event key belongs to one group and moves forward only. Two
+    /// rules follow, and both are enforced here rather than left to the
+    /// caller:
+    ///
+    /// * **No regrouping.** Once a sender key is known for a group, a
+    ///   distribution cannot rebind it to another. Otherwise a member could
+    ///   point an existing key at a group it was never admitted to and
+    ///   capture the routing index.
+    /// * **No rollback.** A replacement chain must carry a newer `key_id`, or
+    ///   re-seed the same `key_id` at a position no earlier than the one we
+    ///   hold. Reinstating a spent position would let already-consumed
+    ///   ciphertext decrypt again.
+    ///
+    /// Re-delivering the identical distribution is therefore idempotent, a
+    /// rotation to a newer `key_id` installs, and a stale copy is refused.
+    ///
+    /// This is an ordering and ownership check, not an authorization one: the
+    /// caller must still have taken the distribution from an authenticated
+    /// pairwise session with a member of `dist.group_id`.
     ///
     /// # Errors
-    /// [`Nip104Error`] if the chain key is malformed hex.
+    /// [`Nip104Error`] if the chain key is malformed hex, or
+    /// [`Nip104Error::InvalidHeader`] if the distribution would regroup a
+    /// known sender key or wind its chain backwards.
     pub fn apply_distribution(&mut self, dist: &SenderKeyDistribution) -> Result<()> {
+        if let Some(known_group) = self.sender_to_group.get(&dist.sender_event_pubkey)
+            && known_group != &dist.group_id
+        {
+            return Err(Nip104Error::InvalidHeader);
+        }
+        if let Some(current) = self
+            .groups
+            .get(&dist.group_id)
+            .and_then(|g| g.receiving.get(&dist.sender_event_pubkey))
+        {
+            let rolls_back = dist.key_id < current.key_id()
+                || (dist.key_id == current.key_id() && dist.iteration < current.iteration());
+            if rolls_back {
+                return Err(Nip104Error::InvalidHeader);
+            }
+        }
         let chain_key = K::decode_hex_32(&dist.chain_key)?;
         let state = SenderKeyState::new(dist.key_id, &chain_key, dist.iteration);
         self.sender_to_group
@@ -686,6 +722,93 @@ mod tests {
         assert!(!rendered.contains(dist.chain_key.as_str()), "got {rendered}");
         assert!(rendered.contains("<redacted>"), "got {rendered}");
         assert!(rendered.contains("group-2"));
+    }
+
+    /// A distribution seeds a chain. Reapplying an older one must not wind a
+    /// live chain back: that reopens the replay window, so ciphertext already
+    /// consumed would decrypt a second time.
+    #[test]
+    fn a_stale_distribution_does_not_roll_a_chain_back() {
+        let mut alice = mgr("alice");
+        let mut bob = mgr("bob");
+
+        let dist = alice.rotate_sending_chain("g", 1, 1_000).unwrap();
+        bob.apply_distribution(&dist).unwrap();
+
+        // Alice sends; Bob consumes.
+        let m0 = alice.encrypt("g", b"m0", 1_000).unwrap();
+        assert_eq!(bob.decrypt(&m0).unwrap().plaintext, b"m0");
+        assert!(
+            bob.decrypt(&m0).is_err(),
+            "a consumed message must not decrypt twice"
+        );
+
+        // The original distribution is replayed at its stale iteration 0.
+        let err = bob.apply_distribution(&dist).unwrap_err();
+        assert!(matches!(err, Nip104Error::InvalidHeader));
+
+        // The replay window stayed shut.
+        assert!(
+            bob.decrypt(&m0).is_err(),
+            "a stale distribution reopened the replay window"
+        );
+    }
+
+    /// A sender-event key belongs to one group. A distribution must not be
+    /// able to point an existing sender key at a different group and hijack
+    /// the routing index.
+    #[test]
+    fn a_distribution_cannot_move_a_sender_key_to_another_group() {
+        let mut alice = mgr("alice");
+        let mut bob = mgr("bob");
+
+        let dist = alice.rotate_sending_chain("g1", 1, 1_000).unwrap();
+        bob.apply_distribution(&dist).unwrap();
+
+        let mut hijack = dist.clone();
+        hijack.group_id = "g2".to_owned();
+        let err = bob.apply_distribution(&hijack).unwrap_err();
+        assert!(matches!(err, Nip104Error::InvalidHeader));
+
+        // The sender key still routes to the group it was introduced for.
+        assert_eq!(bob.known_senders("g1").len(), 1);
+        assert!(bob.known_senders("g2").is_empty());
+    }
+
+    /// Re-delivering the *same* distribution is not an attack — a member may
+    /// legitimately receive it twice — so it must be idempotent rather than
+    /// an error, and must not disturb chain position.
+    #[test]
+    fn reapplying_an_identical_distribution_is_idempotent() {
+        let mut alice = mgr("alice");
+        let mut bob = mgr("bob");
+
+        let dist = alice.rotate_sending_chain("g", 1, 1_000).unwrap();
+        bob.apply_distribution(&dist).unwrap();
+        bob.apply_distribution(&dist)
+            .expect("an unused chain may be re-seeded at the same position");
+
+        let m0 = alice.encrypt("g", b"m0", 1_000).unwrap();
+        assert_eq!(bob.decrypt(&m0).unwrap().plaintext, b"m0");
+    }
+
+    /// Rotation is the legitimate way to replace a chain: a *newer* key id
+    /// from the same sender must still install.
+    #[test]
+    fn a_rotation_to_a_newer_key_id_is_accepted() {
+        let mut alice = mgr("alice");
+        let mut bob = mgr("bob");
+
+        let first = alice.rotate_sending_chain("g", 1, 1_000).unwrap();
+        bob.apply_distribution(&first).unwrap();
+        let m0 = alice.encrypt("g", b"before", 1_000).unwrap();
+        assert_eq!(bob.decrypt(&m0).unwrap().plaintext, b"before");
+
+        // Alice rotates; the new chain carries a higher key id.
+        let second = alice.rotate_sending_chain("g", 2, 2_000).unwrap();
+        bob.apply_distribution(&second).unwrap();
+        let m1 = alice.encrypt("g", b"after", 2_000).unwrap();
+        assert_eq!(bob.decrypt(&m1).unwrap().plaintext, b"after");
     }
 
     #[test]

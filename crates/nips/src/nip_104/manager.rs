@@ -30,7 +30,7 @@
 //! if let Some(msg) = alice.process_event(&incoming) { /* msg.plaintext */ }
 //! ```
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Invite, MESSAGE_EVENT_KIND, Nip104Error, OwnerAttestation, Session};
 use nostro2_traits::NostrKeypair;
@@ -108,6 +108,13 @@ pub struct SessionManager<K: NostrKeypair> {
     peers: BTreeMap<String, PeerRecord<K>>,
     /// peer DH sender key (x-only hex) → the session that accepts it.
     sender_index: BTreeMap<String, SessionKey>,
+    /// Event ids of invite responses already consumed.
+    ///
+    /// A handshake is single-use. A relay redelivering a response, or an
+    /// attacker replaying one, would otherwise rebuild the initial responder
+    /// state over a live ratchet — discarding its position, reopening the
+    /// replay window, and breaking the conversation.
+    consumed_responses: BTreeSet<String>,
 }
 
 /// The identity keypair is never rendered: a manager is exactly the kind of
@@ -119,6 +126,7 @@ impl<K: NostrKeypair> std::fmt::Debug for SessionManager<K> {
             .field("our_pubkey", &self.our_pubkey)
             .field("peers", &self.peers)
             .field("sender_index", &self.sender_index)
+            .field("consumed_responses", &self.consumed_responses.len())
             .finish()
     }
 }
@@ -134,6 +142,7 @@ impl<K: NostrKeypair> SessionManager<K> {
             our_pubkey,
             peers: BTreeMap::new(),
             sender_index: BTreeMap::new(),
+            consumed_responses: BTreeSet::new(),
         }
     }
 
@@ -259,10 +268,34 @@ impl<K: NostrKeypair> SessionManager<K> {
         invite: &Invite,
         event: &nostro2::NostrNote,
     ) -> Result<String> {
+        let response_id = Self::response_id(event)?;
         let (session, recovered) = invite.receive::<K>(event, &self.identity)?;
         let peer = recovered.invitee_identity.clone();
+        self.claim_response(response_id)?;
         self.install_session(&peer, &recovered.invitee_identity, session);
         Ok(peer)
+    }
+
+    /// The event id identifying one handshake, which is what makes a response
+    /// single-use. An unsigned or id-less event never reaches here through
+    /// [`Invite::receive`], but the id is required rather than assumed.
+    fn response_id(event: &nostro2::NostrNote) -> Result<String> {
+        event.id.clone().ok_or_else(|| {
+            Nip104Error::InvalidInvite("invite response carries no event id".into())
+        })
+    }
+
+    /// Record a handshake as consumed, refusing a replay.
+    ///
+    /// Called only after the response has been cryptographically accepted, so
+    /// a forged event cannot burn an id that a genuine response would need.
+    fn claim_response(&mut self, response_id: String) -> Result<()> {
+        if !self.consumed_responses.insert(response_id) {
+            return Err(Nip104Error::InvalidInvite(
+                "invite response was already consumed".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// **Inviter side.** Like [`receive_invite_response`](Self::receive_invite_response),
@@ -285,6 +318,7 @@ impl<K: NostrKeypair> SessionManager<K> {
         event: &nostro2::NostrNote,
         attestation: &nostro2::NostrNote,
     ) -> Result<String> {
+        let response_id = Self::response_id(event)?;
         let (session, recovered) = invite.receive::<K>(event, &self.identity)?;
         let claimed_owner = recovered.owner_public_key.clone().ok_or_else(|| {
             Nip104Error::InvalidInvite("response claims no owner to attest".into())
@@ -293,6 +327,7 @@ impl<K: NostrKeypair> SessionManager<K> {
         // device in one check; a grant for another device, or signed by anyone
         // but the claimed owner, fails here.
         OwnerAttestation::verify(attestation, &claimed_owner, &recovered.invitee_identity)?;
+        self.claim_response(response_id)?;
         self.install_session(&claimed_owner, &recovered.invitee_identity, session);
         Ok(claimed_owner)
     }
@@ -667,6 +702,42 @@ mod tests {
         let result =
             alice.receive_invite_response_with_owner(&invite, &response, grant.event());
         assert!(matches!(result, Err(Nip104Error::InvalidInvite(_))));
+    }
+
+    /// A relay can redeliver an old invite response, and an attacker can
+    /// replay one deliberately. Reprocessing it must not discard an advanced
+    /// ratchet and reinstate the handshake state: that resets the replay
+    /// window and disrupts a live conversation.
+    #[test]
+    fn a_replayed_invite_response_does_not_reset_a_live_session() {
+        let mut alice = SessionManager::new(ident(0xc1));
+        let mut bob = SessionManager::new(ident(0xc2));
+
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let response = bob.accept_invite(&invite, None, NOW).unwrap();
+        alice.receive_invite_response(&invite, &response).unwrap();
+
+        // Drive the conversation forward so there is real state to lose.
+        let first = bob.send(alice.our_pubkey(), b"first", NOW).unwrap();
+        assert_eq!(alice.process_event(&first[0]).unwrap().plaintext, b"first");
+        let reply = alice.send(bob.our_pubkey(), b"reply", NOW).unwrap();
+        assert_eq!(bob.process_event(&reply[0]).unwrap().plaintext, b"reply");
+
+        // The same response arrives again.
+        let err = alice
+            .receive_invite_response(&invite, &response)
+            .unwrap_err();
+        assert!(matches!(err, Nip104Error::InvalidInvite(_)));
+
+        // The established session survived and still carries the conversation.
+        let third = bob.send(alice.our_pubkey(), b"third", NOW).unwrap();
+        assert_eq!(alice.process_event(&third[0]).unwrap().plaintext, b"third");
+
+        // And the original first message cannot be replayed into it either.
+        assert!(
+            alice.process_event(&first[0]).is_none(),
+            "a replayed message must not decrypt again"
+        );
     }
 
     #[test]
