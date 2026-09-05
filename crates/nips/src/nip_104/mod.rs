@@ -27,11 +27,13 @@
 mod group;
 mod invite;
 mod manager;
+mod owner;
 mod sender_key;
 
 pub use group::*;
 pub use invite::*;
 pub use manager::*;
+pub use owner::*;
 pub use sender_key::*;
 
 use crate::Nip44;

@@ -32,7 +32,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Invite, MESSAGE_EVENT_KIND, Nip104Error, Session};
+use super::{Invite, MESSAGE_EVENT_KIND, Nip104Error, OwnerAttestation, Session};
 use nostro2_traits::NostrKeypair;
 
 type Result<T> = std::result::Result<T, Nip104Error>;
@@ -242,12 +242,14 @@ impl<K: NostrKeypair> SessionManager<K> {
     }
 
     /// **Inviter side.** Consume an invite-response `event`, install the mirror
-    /// responder session, and return the peer (owner) pubkey we now have a
-    /// session with.
+    /// responder session, and return the peer we now have a session with.
     ///
-    /// The session is keyed under the invitee's owner pubkey when supplied
-    /// (so all of a multi-device peer's devices group together), else under
-    /// their identity; the device id is always the invitee's identity pubkey.
+    /// The handshake authenticates the invitee's *device*, not the owner key
+    /// it claims, so the claim alone cannot decide where the session is filed.
+    /// This method therefore always keys the session under the authenticated
+    /// device identity. To group a peer's devices under one owner, use
+    /// [`receive_invite_response_with_owner`](Self::receive_invite_response_with_owner)
+    /// and supply the owner's signed [`OwnerAttestation`].
     ///
     /// # Errors
     /// Propagates [`Invite::receive`] failures (bad signature, wrong kind,
@@ -258,12 +260,41 @@ impl<K: NostrKeypair> SessionManager<K> {
         event: &nostro2::NostrNote,
     ) -> Result<String> {
         let (session, recovered) = invite.receive::<K>(event, &self.identity)?;
-        let peer = recovered
-            .owner_public_key
-            .clone()
-            .unwrap_or_else(|| recovered.invitee_identity.clone());
+        let peer = recovered.invitee_identity.clone();
         self.install_session(&peer, &recovered.invitee_identity, session);
         Ok(peer)
+    }
+
+    /// **Inviter side.** Like [`receive_invite_response`](Self::receive_invite_response),
+    /// but files the session under the invitee's claimed owner key *after*
+    /// proving that owner authorized the device.
+    ///
+    /// `attestation` must be the owner-signed grant naming the invitee's
+    /// device (see [`OwnerAttestation::issue`]). The claimed owner, the grant's
+    /// signer, and the grant's device must all agree, or the response is
+    /// rejected outright rather than quietly downgraded — a caller that asked
+    /// for owner grouping should hear that it did not happen.
+    ///
+    /// # Errors
+    /// Propagates [`Invite::receive`] failures, and returns
+    /// [`Nip104Error::InvalidInvite`] if the response claims no owner or the
+    /// attestation does not bind that owner to the authenticated device.
+    pub fn receive_invite_response_with_owner(
+        &mut self,
+        invite: &Invite,
+        event: &nostro2::NostrNote,
+        attestation: &nostro2::NostrNote,
+    ) -> Result<String> {
+        let (session, recovered) = invite.receive::<K>(event, &self.identity)?;
+        let claimed_owner = recovered.owner_public_key.clone().ok_or_else(|| {
+            Nip104Error::InvalidInvite("response claims no owner to attest".into())
+        })?;
+        // Binds the grant's signer, the claimed owner, and the authenticated
+        // device in one check; a grant for another device, or signed by anyone
+        // but the claimed owner, fails here.
+        OwnerAttestation::verify(attestation, &claimed_owner, &recovered.invitee_identity)?;
+        self.install_session(&claimed_owner, &recovered.invitee_identity, session);
+        Ok(claimed_owner)
     }
 
     /// Route an inbound kind-[`MESSAGE_EVENT_KIND`] event to the session that
@@ -380,15 +411,25 @@ mod tests {
     }
 
     /// One peer, two devices, one owner: a single `send` fans out to both, and
-    /// each device's manager decrypts exactly its own copy.
+    /// each device's manager decrypts exactly its own copy. Grouping the two
+    /// devices under the owner requires the owner's signed grant for each.
     #[test]
     fn send_fans_out_to_every_device() {
         let mut alice = SessionManager::new(ident(0x10));
 
         // Bob runs two devices under one owner key.
-        let bob_owner = ident(0x20).public_key();
-        let mut bob_dev1 = SessionManager::new(ident(0x21));
-        let mut bob_dev2 = SessionManager::new(ident(0x22));
+        let bob_owner_key = ident(0x20);
+        let bob_owner = bob_owner_key.public_key();
+        let dev1_identity = ident(0x21);
+        let dev2_identity = ident(0x22);
+        let dev1_pubkey = dev1_identity.public_key();
+        let dev2_pubkey = dev2_identity.public_key();
+        let mut bob_dev1 = SessionManager::new(dev1_identity);
+        let mut bob_dev2 = SessionManager::new(dev2_identity);
+
+        // The owner vouches for each device it actually runs.
+        let grant1 = OwnerAttestation::issue(&bob_owner_key, &dev1_pubkey, NOW).unwrap();
+        let grant2 = OwnerAttestation::issue(&bob_owner_key, &dev2_pubkey, NOW).unwrap();
 
         // One public invite; both devices accept it, each claiming the owner.
         let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
@@ -400,8 +441,12 @@ mod tests {
             .unwrap();
 
         // Alice receives both → one peer (the owner) with two device sessions.
-        let p1 = alice.receive_invite_response(&invite, &r1).unwrap();
-        let p2 = alice.receive_invite_response(&invite, &r2).unwrap();
+        let p1 = alice
+            .receive_invite_response_with_owner(&invite, &r1, grant1.event())
+            .unwrap();
+        let p2 = alice
+            .receive_invite_response_with_owner(&invite, &r2, grant2.event())
+            .unwrap();
         assert_eq!(p1, bob_owner);
         assert_eq!(p2, bob_owner);
         assert_eq!(alice.devices(&bob_owner).len(), 2);
@@ -496,6 +541,134 @@ mod tests {
         assert!(rendered.contains(bob.our_pubkey()));
     }
 
+    /// A device that simply *claims* an owner key must not be filed under it.
+    /// Otherwise anyone who can get an invite response processed lands in the
+    /// victim owner's device set, and the next `send` to that owner encrypts
+    /// to the attacker as well.
+    #[test]
+    fn an_unauthorized_owner_claim_does_not_bind_the_device() {
+        let mut alice = SessionManager::new(ident(0x81));
+        let victim_owner = ident(0x82).public_key();
+        let attacker = ident(0x83);
+        let mut attacker_mgr = SessionManager::new(attacker);
+
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        // The attacker asserts the victim's owner key with nothing to back it.
+        let response = attacker_mgr
+            .accept_invite(&invite, Some(&victim_owner), NOW)
+            .unwrap();
+
+        let peer = alice.receive_invite_response(&invite, &response).unwrap();
+
+        assert_ne!(
+            peer,
+            victim_owner,
+            "an unauthenticated owner claim must not name the peer"
+        );
+        assert!(
+            !alice.has_session(&victim_owner),
+            "attacker was installed under the victim owner key"
+        );
+    }
+
+    /// The attacker's end goal: being included in the victim owner's fan-out.
+    /// Even with a genuine session of its own, an unattested device must never
+    /// receive a copy of mail addressed to the owner it merely claimed.
+    #[test]
+    fn an_unattested_device_is_excluded_from_owner_fan_out() {
+        let mut alice = SessionManager::new(ident(0x91));
+        let owner_key = ident(0x92);
+        let owner = owner_key.public_key();
+
+        // A device the owner really runs, with a signed grant.
+        let honest_identity = ident(0x93);
+        let honest_pubkey = honest_identity.public_key();
+        let grant = OwnerAttestation::issue(&owner_key, &honest_pubkey, NOW).unwrap();
+        let mut honest = SessionManager::new(honest_identity);
+
+        // An attacker claiming the same owner, with no grant at all.
+        let mut attacker = SessionManager::new(ident(0x94));
+
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let honest_response = honest.accept_invite(&invite, Some(&owner), NOW).unwrap();
+        let attacker_response = attacker.accept_invite(&invite, Some(&owner), NOW).unwrap();
+
+        alice
+            .receive_invite_response_with_owner(&invite, &honest_response, grant.event())
+            .unwrap();
+        // Without a grant the attacker is filed under its own device key.
+        let attacker_peer = alice
+            .receive_invite_response(&invite, &attacker_response)
+            .unwrap();
+        assert_ne!(attacker_peer, owner);
+
+        // Both open their send chains so both *could* receive a fan-out.
+        let up = honest.send(alice.our_pubkey(), b"up", NOW).unwrap();
+        alice.process_event(&up[0]).unwrap();
+        let up = attacker.send(alice.our_pubkey(), b"up", NOW).unwrap();
+        alice.process_event(&up[0]).unwrap();
+
+        // One send to the owner reaches the attested device only.
+        let fanned = alice.send(&owner, b"owner mail", NOW).unwrap();
+        assert_eq!(alice.devices(&owner).len(), 1);
+        assert_eq!(fanned.len(), 1);
+
+        let attacker_hits: Vec<_> = fanned
+            .iter()
+            .filter_map(|e| attacker.process_event(e))
+            .collect();
+        assert!(
+            attacker_hits.is_empty(),
+            "unattested device received the owner's mail"
+        );
+        let honest_hits: Vec<_> = fanned
+            .iter()
+            .filter_map(|e| honest.process_event(e))
+            .collect();
+        assert_eq!(honest_hits.len(), 1);
+        assert_eq!(honest_hits[0].plaintext, b"owner mail");
+    }
+
+    /// A grant is bound to one device: presenting a valid grant issued for a
+    /// *different* device must not launder the presenting device into the
+    /// owner's set.
+    #[test]
+    fn a_grant_for_another_device_is_rejected() {
+        let mut alice = SessionManager::new(ident(0xa1));
+        let owner_key = ident(0xa2);
+        let owner = owner_key.public_key();
+
+        // A real grant, but for a device that is not the responder.
+        let other_device = ident(0xa3).public_key();
+        let grant = OwnerAttestation::issue(&owner_key, &other_device, NOW).unwrap();
+
+        let mut attacker = SessionManager::new(ident(0xa4));
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let response = attacker.accept_invite(&invite, Some(&owner), NOW).unwrap();
+
+        let result =
+            alice.receive_invite_response_with_owner(&invite, &response, grant.event());
+        assert!(matches!(result, Err(Nip104Error::InvalidInvite(_))));
+        assert!(!alice.has_session(&owner));
+    }
+
+    /// Asking for owner grouping without a claimed owner is a caller error,
+    /// not something to silently downgrade to device-keyed installation.
+    #[test]
+    fn owner_grouping_without_a_claim_is_rejected() {
+        let mut alice = SessionManager::new(ident(0xb1));
+        let owner_key = ident(0xb2);
+        let mut bob = SessionManager::new(ident(0xb3));
+
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let response = bob.accept_invite(&invite, None, NOW).unwrap();
+        let grant = OwnerAttestation::issue(&owner_key, bob.our_pubkey(), NOW).unwrap();
+
+        let result =
+            alice.receive_invite_response_with_owner(&invite, &response, grant.event());
+        assert!(matches!(result, Err(Nip104Error::InvalidInvite(_))));
+    }
+
     #[test]
     fn send_to_unknown_peer_errors() {
         let mut alice = SessionManager::new(ident(0x30));
@@ -530,15 +703,21 @@ mod tests {
     fn fan_out_to_many_devices() {
         const DEVICES: u8 = 24;
         let mut alice = SessionManager::new(ident(0x01));
-        let owner = ident(0x02).public_key();
+        let owner_key = ident(0x02);
+        let owner = owner_key.public_key();
 
         // Spin up DEVICES devices, all under one owner, all accepting one invite.
         let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
         let mut devices: Vec<SessionManager<K>> = Vec::new();
         for d in 0..DEVICES {
-            let mut dev = SessionManager::new(ident(0x10 + d));
+            let device_identity = ident(0x10 + d);
+            let device_pubkey = device_identity.public_key();
+            let grant = OwnerAttestation::issue(&owner_key, &device_pubkey, NOW).unwrap();
+            let mut dev = SessionManager::new(device_identity);
             let resp = dev.accept_invite(&invite, Some(&owner), NOW).unwrap();
-            alice.receive_invite_response(&invite, &resp).unwrap();
+            alice
+                .receive_invite_response_with_owner(&invite, &resp, grant.event())
+                .unwrap();
             // Initiator device must speak first to open its send chain.
             let up = dev.send(alice.our_pubkey(), b"up", NOW).unwrap();
             assert_eq!(alice.process_event(&up[0]).unwrap().plaintext, b"up");
