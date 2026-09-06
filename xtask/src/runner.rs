@@ -9,6 +9,14 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    pub fn new(label: String, passed: bool, output: String) -> Self {
+        Self {
+            label,
+            passed,
+            output,
+        }
+    }
+
     pub fn passed(&self) -> bool {
         self.passed
     }

@@ -10,6 +10,7 @@
 //! Run it with `cargo run -p xtask`.
 
 mod combo;
+mod fuzz;
 mod matrix;
 mod runner;
 
@@ -22,7 +23,9 @@ impl Cli {
         let runner = runner::Runner::new();
         let jobs = matrix.jobs();
 
-        let total = jobs.len();
+        // The fuzz targets are one extra job on the end: they live outside
+        // the workspace, so nothing else ever compiles them.
+        let total = jobs.len() + 1;
         println!("running {total} jobs\n");
 
         // Each job rebuilds from scratch, because every combination changes
@@ -43,6 +46,18 @@ impl Cli {
             );
             outcomes.push(outcome);
         }
+
+        let fuzz = fuzz::FuzzWorkspace::new();
+        print!("[{total}/{total}] check {} ... ", fuzz.label());
+        Self::flush();
+        let job_started = std::time::Instant::now();
+        let outcome = fuzz.check();
+        println!(
+            "{} ({:.1}s)",
+            if outcome.passed() { "ok" } else { "FAIL" },
+            job_started.elapsed().as_secs_f64()
+        );
+        outcomes.push(outcome);
 
         let report = runner::Report::new(outcomes);
         println!(

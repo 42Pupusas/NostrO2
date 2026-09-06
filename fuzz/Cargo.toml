@@ -10,9 +10,18 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 arbitrary = { version = "1", features = ["derive"] }
-bourne = { path = "../../../tooling/bourne/crates/bourne" }
-nostro2 = { path = "../crates/core", features = ["k256"] }
+# The published crate, not a path into a sibling checkout: the old path
+# dependency did not exist on any machine but its author's, so `cargo fuzz`
+# could not build here at all.
+json-bourne = { version = "0.2.2", features = ["derive"] }
+# `bourne` gates the zero-copy `*View` types that `fuzz_note_view_parse`
+# exercises; `k256` gates `verify`, which `fuzz_note_id` needs.
+nostro2 = { path = "../crates/core", default-features = false, features = ["k256", "bourne"] }
 nostro2-traits = { path = "../crates/traits" }
+nostro2-nips = { path = "../crates/nips", default-features = false, features = ["k256", "bourne"] }
+# The NIP-44 targets drive decryption with fixed keys, so they need a curve
+# implementation of their own to build those keys from.
+k256 = { version = "0.14.0", default-features = false, features = ["schnorr", "ecdh", "std"] }
 
 [[bin]]
 name = "fuzz_note_parse"
@@ -52,4 +61,14 @@ doc = false
 [[bin]]
 name = "fuzz_subscription_matches"
 path = "fuzz_targets/fuzz_subscription_matches.rs"
+doc = false
+
+[[bin]]
+name = "fuzz_nip44_decrypt"
+path = "fuzz_targets/fuzz_nip44_decrypt.rs"
+doc = false
+
+[[bin]]
+name = "fuzz_nip44_unpad"
+path = "fuzz_targets/fuzz_nip44_unpad.rs"
 doc = false
