@@ -27,12 +27,14 @@
 mod group;
 mod invite;
 mod manager;
+mod manager_snapshot;
 mod owner;
 mod sender_key;
 
 pub use group::*;
 pub use invite::*;
 pub use manager::*;
+pub use manager_snapshot::*;
 pub use owner::*;
 pub use sender_key::*;
 

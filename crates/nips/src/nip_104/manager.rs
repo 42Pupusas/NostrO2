@@ -215,6 +215,38 @@ impl<K: NostrKeypair> SessionManager<K> {
         })
     }
 
+    /// Capture every session **and** the consumed-response history as one
+    /// [`super::ManagerSnapshot`].
+    ///
+    /// Prefer this over [`Self::sessions`] for persistence. Saving sessions
+    /// alone loses the record of which handshakes are spent, and a response
+    /// replayed after a restart then resets a restored ratchet.
+    #[must_use]
+    pub fn snapshot(&self) -> super::ManagerSnapshot {
+        super::ManagerSnapshot {
+            sessions: self
+                .sessions()
+                .map(|((peer, device), state)| {
+                    ((peer.to_owned(), device.to_owned()), state.clone())
+                })
+                .collect(),
+            consumed_responses: self.consumed_responses.iter().copied().collect(),
+        }
+    }
+
+    /// Rebuild a manager's sessions and handshake history from a
+    /// [`super::ManagerSnapshot`]. The inverse of [`Self::snapshot`].
+    ///
+    /// Consumed responses are merged rather than replaced: a handshake that is
+    /// spent in either the snapshot or this manager is spent in the result, so
+    /// restoring can only ever narrow what a replay can do.
+    pub fn restore(&mut self, snapshot: super::ManagerSnapshot) {
+        for ((peer, device), state) in snapshot.sessions {
+            self.install_session(&peer, &device, Session::from_state(state));
+        }
+        self.consumed_responses.extend(snapshot.consumed_responses);
+    }
+
     /// Remove every `sender_index` row that currently points at `slot`.
     fn forget_in_index(&mut self, slot: &SessionKey) {
         self.sender_index.retain(|_, v| v != slot);
@@ -566,6 +598,77 @@ mod tests {
         assert_eq!(alice2.process_event(&up2[0]).unwrap().plaintext, b"again");
         let reply = alice2.send(bob.our_pubkey(), b"hi back", NOW).unwrap();
         assert_eq!(bob.process_event(&reply[0]).unwrap().plaintext, b"hi back");
+    }
+
+    /// Ratchet state and handshake history must be persisted together. A
+    /// restore that carries only the sessions forgets which responses are
+    /// spent, and replaying one rebuilds the initial responder state over the
+    /// restored chain — rolling it back and reopening the replay window.
+    #[test]
+    fn a_restored_manager_still_refuses_a_consumed_invite_response() {
+        let mut alice = SessionManager::new(ident(0x71));
+        let mut bob = SessionManager::new(ident(0x72));
+
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let response = bob.accept_invite(&invite, None, NOW).unwrap();
+        alice.receive_invite_response(&invite, &response).unwrap();
+
+        let first = bob.send(alice.our_pubkey(), b"first", NOW).unwrap();
+        assert_eq!(alice.process_event(&first[0]).unwrap().plaintext, b"first");
+
+        let snapshot = alice.snapshot();
+        assert_eq!(snapshot.session_count(), 1);
+        assert_eq!(snapshot.consumed_count(), 1);
+        assert!(!snapshot.is_empty());
+
+        let mut revived = SessionManager::new(ident(0x71));
+        revived.restore(snapshot);
+        assert_eq!(revived.session_count(), 1);
+
+        let err = revived
+            .receive_invite_response(&invite, &response)
+            .unwrap_err();
+        assert!(
+            matches!(err, Nip104Error::InvalidInvite(_)),
+            "a restored manager accepted a spent handshake, got {err:?}"
+        );
+
+        // The restored chain kept its position rather than being rolled back.
+        let second = bob.send(alice.our_pubkey(), b"second", NOW).unwrap();
+        assert_eq!(
+            revived.process_event(&second[0]).unwrap().plaintext,
+            b"second"
+        );
+        assert!(
+            revived.process_event(&first[0]).is_none(),
+            "the restored session reopened the window on a consumed message"
+        );
+    }
+
+    /// Restoring merges handshake history rather than replacing it: a response
+    /// consumed by the live manager stays consumed even when the snapshot
+    /// predates it, so a restore cannot widen what a replay can reach.
+    #[test]
+    fn restoring_an_older_snapshot_does_not_forget_a_newer_handshake() {
+        let mut alice = SessionManager::new(ident(0x73));
+        let mut bob = SessionManager::new(ident(0x74));
+
+        let empty = alice.snapshot();
+        assert!(empty.is_empty());
+
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let response = bob.accept_invite(&invite, None, NOW).unwrap();
+        alice.receive_invite_response(&invite, &response).unwrap();
+
+        alice.restore(empty);
+
+        let err = alice
+            .receive_invite_response(&invite, &response)
+            .unwrap_err();
+        assert!(
+            matches!(err, Nip104Error::InvalidInvite(_)),
+            "an older snapshot erased a newer consumed handshake, got {err:?}"
+        );
     }
 
     /// A manager owns the long-term identity key and every live ratchet, so

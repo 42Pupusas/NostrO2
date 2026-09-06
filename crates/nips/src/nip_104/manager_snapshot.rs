@@ -1,0 +1,52 @@
+//! Whole-manager persistence.
+//!
+//! A [`super::SessionManager`] holds two kinds of state that must survive a
+//! restart *together*: the per-device ratchets, and the record of which invite
+//! responses have already been consumed. Persisting only the ratchets loses the
+//! handshake history, and a response replayed after the restart rebuilds the
+//! initial responder state over a live chain — the same rollback the in-memory
+//! replay set exists to prevent.
+//!
+//! [`ManagerSnapshot`] is the unit that keeps them together, so a caller cannot
+//! save half the state by accident.
+
+use super::SessionState;
+
+/// Identifies one session: its peer (owner) key and device id.
+type SessionSlot = (String, String);
+
+/// Everything needed to rebuild a [`super::SessionManager`] except its identity
+/// keypair, which the caller already holds and must supply separately.
+///
+/// Produced by [`super::SessionManager::snapshot`] and consumed by
+/// [`super::SessionManager::restore`].
+#[derive(Debug, Clone, Default)]
+pub struct ManagerSnapshot {
+    /// Every held session, as `((peer, device_id), state)`.
+    pub sessions: Vec<(SessionSlot, SessionState)>,
+    /// Canonical ids of invite responses already consumed.
+    ///
+    /// Restored alongside the sessions: without it a replayed response resets a
+    /// restored ratchet, which is the whole reason the set is tracked.
+    pub consumed_responses: Vec<nostro2::NostrEventId>,
+}
+
+impl ManagerSnapshot {
+    /// Number of sessions carried.
+    #[must_use]
+    pub const fn session_count(&self) -> usize {
+        self.sessions.len()
+    }
+
+    /// Number of consumed invite responses carried.
+    #[must_use]
+    pub const fn consumed_count(&self) -> usize {
+        self.consumed_responses.len()
+    }
+
+    /// Whether the snapshot holds no sessions and no handshake history.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.sessions.is_empty() && self.consumed_responses.is_empty()
+    }
+}
