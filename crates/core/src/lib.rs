@@ -121,6 +121,7 @@ compile_error!("exactly one JSON backend feature must be enabled: `bourne` or `s
 pub(crate) mod canonical;
 pub mod errors;
 pub mod event;
+pub mod event_id;
 pub(crate) mod hash;
 mod note;
 mod relay_events;
@@ -133,6 +134,7 @@ pub mod view;
 mod wasm;
 
 pub use event::NostrEvent;
+pub use event_id::{NostrEventId, NostrEventIdError};
 pub use note::{NostrNote, NostrNoteBuilder};
 pub use relay_events::{NostrClientEvent, NostrRelayEvent, RelayEventTag};
 pub use subscriptions::NostrSubscription;

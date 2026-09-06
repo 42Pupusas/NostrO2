@@ -391,6 +391,21 @@ impl PoolForwarder {
         note.id.as_deref()
     }
 
+    /// The cache key for a note id.
+    ///
+    /// An event id names 32 bytes, and its hex spelling is not part of the
+    /// signed preimage. Two spellings of one id are one note, so the key is the
+    /// canonical spelling rather than whatever text the relay sent — otherwise
+    /// a relay re-spelling an id delivers the same note twice.
+    ///
+    /// An id that is not a valid event id is used verbatim: it is not this
+    /// function's job to judge it, and a note the verifier will drop anyway
+    /// still must not collide with a well-formed one.
+    fn dedup_key(id: &str) -> std::borrow::Cow<'_, str> {
+        nostro2::NostrEventId::normalize(id)
+            .unwrap_or(std::borrow::Cow::Borrowed(id))
+    }
+
     /// Claim delivery of `event`, reporting whether another relay got there
     /// first. The claim is atomic, so two forwarders racing on the same note
     /// cannot both win.
@@ -398,7 +413,7 @@ impl PoolForwarder {
         let Some(id) = Self::dedup_id(event) else {
             return Claim::NotDeduplicated;
         };
-        if seen.insert(id.to_owned()) {
+        if seen.insert(Self::dedup_key(id).into_owned()) {
             Claim::Claimed
         } else {
             Claim::Duplicate
@@ -408,7 +423,7 @@ impl PoolForwarder {
     /// Give up a claim made by [`claim`](Self::claim) after failing to deliver.
     fn release(event: &crate::pool_event::PoolEvent, seen: &nostro2_cache::Cache) {
         if let Some(id) = Self::dedup_id(event) {
-            seen.remove(id);
+            seen.remove(&Self::dedup_key(id));
         }
     }
 
@@ -479,6 +494,56 @@ mod tests {
 
         assert!(!PoolForwarder::is_duplicate(&event, &seen));
         assert!(PoolForwarder::is_duplicate(&event, &seen));
+    }
+
+    /// A relay chooses the text of the id it sends, and re-spelling one leaves
+    /// the event valid. Deduplicating on that text would let a relay deliver
+    /// one note twice by changing its case.
+    #[test]
+    fn a_respelled_id_is_the_same_note() {
+        let seen = nostro2_cache::Cache::new(16);
+        let id = "4f6ddf3e79731d1b7039e28feb394e41e9117c93e383d31e8b88719095c6b17d";
+        let note = |id: &str| {
+            message(nostro2::NostrRelayEvent::NewNote(
+                nostro2::RelayEventTag::Event,
+                "sub".to_owned(),
+                nostro2::NostrNote {
+                    id: Some(id.to_owned()),
+                    ..Default::default()
+                },
+            ))
+        };
+
+        assert!(!PoolForwarder::is_duplicate(&note(id), &seen));
+        assert!(
+            PoolForwarder::is_duplicate(&note(&id.to_uppercase()), &seen),
+            "an uppercase spelling of a claimed id delivered the note twice"
+        );
+
+        // Releasing under one spelling frees the other, or a released note
+        // would stay suppressed under the spelling that claimed it.
+        PoolForwarder::release(&note(&id.to_uppercase()), &seen);
+        assert!(seen.is_empty());
+    }
+
+    /// An id that is not a valid event id cannot be canonicalised. It is still
+    /// deduplicated verbatim rather than dropped, and must not collide with a
+    /// well-formed id.
+    #[test]
+    fn a_malformed_id_is_still_deduplicated_on_its_own_terms() {
+        let seen = nostro2_cache::Cache::new(16);
+        let event = message(nostro2::NostrRelayEvent::NewNote(
+            nostro2::RelayEventTag::Event,
+            "sub".to_owned(),
+            nostro2::NostrNote {
+                id: Some("not-an-event-id".to_owned()),
+                ..Default::default()
+            },
+        ));
+
+        assert!(!PoolForwarder::is_duplicate(&event, &seen));
+        assert!(PoolForwarder::is_duplicate(&event, &seen));
+        assert_eq!(seen.len(), 1);
     }
 
     /// A claim is a promise to deliver. When the queue is full the promise is

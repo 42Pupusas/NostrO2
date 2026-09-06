@@ -108,13 +108,18 @@ pub struct SessionManager<K: NostrKeypair> {
     peers: BTreeMap<String, PeerRecord<K>>,
     /// peer DH sender key (x-only hex) → the session that accepts it.
     sender_index: BTreeMap<String, SessionKey>,
-    /// Event ids of invite responses already consumed.
+    /// Canonical ids of invite responses already consumed.
     ///
     /// A handshake is single-use. A relay redelivering a response, or an
     /// attacker replaying one, would otherwise rebuild the initial responder
     /// state over a live ratchet — discarding its position, reopening the
     /// replay window, and breaking the conversation.
-    consumed_responses: BTreeSet<String>,
+    ///
+    /// Keyed on [`nostro2::NostrEventId`], not the id's hex text: an event id
+    /// names 32 bytes and is not part of the signed preimage, so re-spelling it
+    /// produces a still-valid event that a string-keyed set would not
+    /// recognise as the response it already consumed.
+    consumed_responses: BTreeSet<nostro2::NostrEventId>,
 }
 
 /// The identity keypair is never rendered: a manager is exactly the kind of
@@ -276,12 +281,18 @@ impl<K: NostrKeypair> SessionManager<K> {
         Ok(peer)
     }
 
-    /// The event id identifying one handshake, which is what makes a response
-    /// single-use. An unsigned or id-less event never reaches here through
-    /// [`Invite::receive`], but the id is required rather than assumed.
-    fn response_id(event: &nostro2::NostrNote) -> Result<String> {
-        event.id.clone().ok_or_else(|| {
-            Nip104Error::InvalidInvite("invite response carries no event id".into())
+    /// The canonical id identifying one handshake, which is what makes a
+    /// response single-use. An unsigned or id-less event never reaches here
+    /// through [`Invite::receive`], but the id is required rather than assumed.
+    ///
+    /// Returns the decoded [`nostro2::NostrEventId`] rather than the hex text,
+    /// so two spellings of one response are one handshake.
+    fn response_id(event: &nostro2::NostrNote) -> Result<nostro2::NostrEventId> {
+        use nostro2::NostrEvent as _;
+        event.event_id().ok_or_else(|| {
+            Nip104Error::InvalidInvite(
+                "invite response carries no usable event id".into(),
+            )
         })
     }
 
@@ -289,7 +300,7 @@ impl<K: NostrKeypair> SessionManager<K> {
     ///
     /// Called only after the response has been cryptographically accepted, so
     /// a forged event cannot burn an id that a genuine response would need.
-    fn claim_response(&mut self, response_id: String) -> Result<()> {
+    fn claim_response(&mut self, response_id: nostro2::NostrEventId) -> Result<()> {
         if !self.consumed_responses.insert(response_id) {
             return Err(Nip104Error::InvalidInvite(
                 "invite response was already consumed".into(),
@@ -749,6 +760,50 @@ mod tests {
         assert!(
             alice.process_event(&first[0]).is_none(),
             "a replayed message must not decrypt again"
+        );
+    }
+
+    /// An event id names 32 bytes, and its hex spelling is not part of the
+    /// signed preimage: re-spelling it leaves the signature valid. A replay set
+    /// keyed on the id's text therefore does not recognise the response it
+    /// already consumed, and the replay resets a live ratchet.
+    #[test]
+    fn a_respelled_invite_response_is_still_the_same_handshake() {
+        let mut alice = SessionManager::new(ident(0xe1));
+        let mut bob = SessionManager::new(ident(0xe2));
+
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let response = bob.accept_invite(&invite, None, NOW).unwrap();
+        alice.receive_invite_response(&invite, &response).unwrap();
+
+        let first = bob.send(alice.our_pubkey(), b"first", NOW).unwrap();
+        assert_eq!(alice.process_event(&first[0]).unwrap().plaintext, b"first");
+
+        // Only the id's spelling changes. Nothing the signature covers moves,
+        // so the event still verifies — that is what makes this a replay and
+        // not a forgery.
+        let mut respelled = response.clone();
+        respelled.id = respelled.id.map(|id| id.to_uppercase());
+        assert_ne!(respelled.id, response.id);
+        assert!(
+            nostro2::NostrEvent::verify(&respelled),
+            "the respelled response must still verify, or this tests nothing"
+        );
+
+        let err = alice
+            .receive_invite_response(&invite, &respelled)
+            .unwrap_err();
+        assert!(
+            matches!(err, Nip104Error::InvalidInvite(_)),
+            "a respelled id must be recognised as the consumed handshake, got {err:?}"
+        );
+
+        // The live session survived, and the consumed message stays consumed.
+        let second = bob.send(alice.our_pubkey(), b"second", NOW).unwrap();
+        assert_eq!(alice.process_event(&second[0]).unwrap().plaintext, b"second");
+        assert!(
+            alice.process_event(&first[0]).is_none(),
+            "the replay reopened the window on an already-consumed message"
         );
     }
 

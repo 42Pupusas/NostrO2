@@ -45,6 +45,18 @@ pub trait NostrEvent {
         Some(out)
     }
 
+    /// The event's canonical identity, independent of how its `id` is spelled.
+    ///
+    /// Two spellings of one id are one identity, so anything that treats an id
+    /// as a key — a replay set, a deduplication cache — must compare this
+    /// rather than the hex text. Returns `None` when the event carries no id or
+    /// its id is malformed; neither names an event.
+    #[must_use]
+    #[inline]
+    fn event_id(&self) -> Option<crate::event_id::NostrEventId> {
+        self.id_bytes().map(crate::event_id::NostrEventId::from_bytes)
+    }
+
     #[must_use]
     #[inline]
     fn sig_bytes(&self) -> Option<[u8; 64]> {
