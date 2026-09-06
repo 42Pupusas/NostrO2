@@ -25,7 +25,7 @@ pub enum Nip46Method {
     Nip44Decrypt,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(
     feature = "bourne",
     derive(json_bourne::FromJson, json_bourne::ToJson)
@@ -35,6 +35,20 @@ pub struct Nip46Request {
     id: String,
     method: Nip46Method,
     params: Vec<String>,
+}
+
+/// `params` carries the operation's arguments: the ciphertext handed to
+/// `nip44_decrypt`, the event being signed, the connect secret. A derived
+/// `Debug` would put all of it in any log line that renders a request, so the
+/// count is shown and the values are not.
+impl std::fmt::Debug for Nip46Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Nip46Request")
+            .field("id", &self.id)
+            .field("method", &self.method)
+            .field("params", &crate::redact::SecretCount(self.params.len()))
+            .finish()
+    }
 }
 impl std::fmt::Display for Nip46Request {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -109,7 +123,7 @@ impl std::str::FromStr for Nip46Request {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(
     feature = "bourne",
     derive(json_bourne::FromJson, json_bourne::ToJson)
@@ -121,6 +135,21 @@ pub struct Nip46Response {
     #[cfg_attr(feature = "bourne", bourne(skip_if_none))]
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
     error: Option<String>,
+}
+
+/// `result` carries whatever the signer produced — for `nip44_decrypt` that is
+/// the recovered plaintext, and for `get_public_key` it is not secret at all.
+/// Since the field alone does not say which, it is redacted to its length. The
+/// error string is rendered: it is diagnostic text, and hiding it would make
+/// the type useless to debug.
+impl std::fmt::Debug for Nip46Response {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Nip46Response")
+            .field("id", &self.id)
+            .field("result", &crate::redact::Plaintext(self.result.len()))
+            .field("error", &self.error)
+            .finish()
+    }
 }
 impl std::fmt::Display for Nip46Response {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -268,6 +297,46 @@ mod tests {
         assert_eq!(r.method, Nip46Method::Connect);
         assert_eq!(r.params, vec!["test"]);
     }
+    /// A remote signer handles the most sensitive operations there are, and a
+    /// request or response is exactly the kind of value an application logs
+    /// when one fails. Neither the arguments nor the recovered plaintext may
+    /// survive a Debug render.
+    #[test]
+    fn debug_never_renders_nip46_payloads() {
+        let request = Nip46Request {
+            id: Nip46Request::fresh_id(),
+            method: Nip46Method::Nip44Decrypt,
+            params: vec!["a-peer-pubkey".into(), "secret-ciphertext-argument".into()],
+        };
+        let rendered = format!("{request:?}");
+        assert!(
+            !rendered.contains("secret-ciphertext-argument"),
+            "Debug leaked a request param: {rendered}"
+        );
+        assert!(
+            !rendered.contains("a-peer-pubkey"),
+            "Debug leaked a request param: {rendered}"
+        );
+        // Routing data stays legible, or the render is not worth printing.
+        assert!(rendered.contains(request.id()), "got {rendered}");
+        assert!(rendered.contains("Nip44Decrypt"), "got {rendered}");
+        assert!(rendered.contains("redacted"), "got {rendered}");
+
+        let response = Nip46Response {
+            id: request.id().to_owned(),
+            result: "recovered-plaintext-body".into(),
+            error: Some("a diagnostic message".into()),
+        };
+        let rendered = format!("{response:?}");
+        assert!(
+            !rendered.contains("recovered-plaintext-body"),
+            "Debug leaked a response result: {rendered}"
+        );
+        assert!(rendered.contains(request.id()), "got {rendered}");
+        // The error is diagnostic text, deliberately still rendered.
+        assert!(rendered.contains("a diagnostic message"), "got {rendered}");
+    }
+
     #[test]
     fn nip46_response() {
         let a = NipTester::generate();
