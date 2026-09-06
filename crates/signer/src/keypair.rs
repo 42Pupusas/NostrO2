@@ -187,11 +187,23 @@ impl NostrKeypair {
         Self::from_secret_bytes(bytes)
     }
 
-    /// Parse from a BIP-39 mnemonic phrase.
+    /// Parse a secret key from a BIP-39 phrase whose **entropy is the key**.
+    ///
+    /// # This is not NIP-06
+    ///
+    /// NIP-06 derives a seed from the mnemonic (BIP-39) and then walks the
+    /// BIP-32 path `m/44'/1237'/<account>'/0/0`. This method instead treats
+    /// the phrase's 32 bytes of entropy as the secret key directly, which is
+    /// what [`mnemonic`](Self::mnemonic) emits.
+    ///
+    /// The two are not interchangeable: a 24-word NIP-06 phrase parses here
+    /// and yields a **different identity** than a NIP-06 wallet would. A
+    /// 12-word phrase carries 16 bytes of entropy and is rejected outright.
+    /// Do not present this as a way to restore a NIP-06 account.
     ///
     /// # Errors
-    /// Returns an error if the mnemonic is invalid or the entropy is not a
-    /// valid scalar.
+    /// Returns an error if the mnemonic is invalid, its entropy is not 32
+    /// bytes, or those bytes are not a valid scalar.
     pub fn from_mnemonic(
         mnemonic: &str,
         language: xinachtli::Language,
@@ -206,6 +218,9 @@ impl NostrKeypair {
 
     /// Try every supported encoding (nsec → hex → mnemonic in English then
     /// Spanish) and return the first that parses.
+    ///
+    /// The mnemonic arm is [`from_mnemonic`](Self::from_mnemonic), which is
+    /// entropy-as-key and **not** NIP-06 derivation.
     ///
     /// # Errors
     /// Returns `InvalidKey` if no encoding matches.
@@ -228,7 +243,12 @@ impl NostrKeypair {
         Err(NostrKeypairError::InvalidKey)
     }
 
-    /// Render the secret key as a BIP-39 mnemonic in the given language.
+    /// Render the secret key as a BIP-39 phrase encoding it as entropy.
+    ///
+    /// The inverse of [`from_mnemonic`](Self::from_mnemonic), and like it
+    /// **not NIP-06**: the phrase encodes this key's bytes rather than
+    /// deriving a key from a seed, so restoring it in a NIP-06 wallet gives a
+    /// different identity.
     ///
     /// # Errors
     /// Returns an error if the entropy cannot be encoded.
@@ -359,6 +379,33 @@ mod tests {
         let restored = NostrKeypair::from_nsec(&nsec).unwrap();
         assert_eq!(restored.public_key(), kp.public_key());
         assert_eq!(restored.npub().unwrap(), npub);
+    }
+
+    /// Pins the mnemonic behaviour against a published NIP-06 vector: the
+    /// phrase parses, but yields the entropy-as-key identity rather than the
+    /// NIP-06 one. If this ever starts matching, the semantics changed and
+    /// every key derived the old way moved.
+    #[test]
+    fn a_mnemonic_is_entropy_not_nip06_derivation() {
+        // NIP-06 test vector: this phrase derives the public key below under
+        // BIP-39 seed + BIP-32 path m/44'/1237'/0'/0/0.
+        const NIP06_PUBKEY: &str =
+            "d41b22899549e1f3d335a31002cfd382174006e166d3e658e3a5eecdb6463573";
+        let phrase = "what bleak badge arrange retreat wolf trade produce cricket blur garlic valid proud rude strong choose busy staff weather area salt hollow arm fade";
+
+        let kp = NostrKeypair::from_mnemonic(phrase, xinachtli::Language::English).unwrap();
+        assert_ne!(
+            kp.public_key(),
+            NIP06_PUBKEY,
+            "from_mnemonic must not be mistaken for NIP-06 derivation"
+        );
+
+        // A 12-word phrase carries 16 bytes of entropy, not a 32-byte key.
+        let twelve = "leader monkey parrot ring guide accident before fence cannon height naive bean";
+        assert!(
+            NostrKeypair::from_mnemonic(twelve, xinachtli::Language::English).is_err(),
+            "a 12-word phrase has too little entropy to be a key"
+        );
     }
 
     #[test]

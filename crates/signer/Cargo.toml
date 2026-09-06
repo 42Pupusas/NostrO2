@@ -4,7 +4,10 @@ version = "0.6.0"
 edition = "2024"
 rust-version = "1.87"
 categories = ["authentication", "cryptography", "web-programming"]
-keywords = ["nostr", "signer", "keypair", "schnorr", "nip06"]
+# Deliberately not `nip06`: `from_mnemonic` encodes the secret key as BIP-39
+# entropy rather than performing NIP-06 seed + BIP-32 derivation, and the
+# keyword would advertise a recovery path this crate does not implement.
+keywords = ["nostr", "signer", "keypair", "schnorr", "bip39"]
 license = "MIT"
 description = "Keypair and signer implementations (BIP-39 mnemonics, Schnorr signing) for the nostro2 Nostr toolset."
 repository = "https://github.com/42Pupusas/NostrO2"
