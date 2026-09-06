@@ -39,7 +39,6 @@ pub use owner::*;
 pub use sender_key::*;
 
 use crate::Nip44;
-use base64::engine::{Engine as _, general_purpose};
 use nostro2_traits::{NostrKeypair, SignerError, hex::Hexable as _};
 use std::collections::BTreeMap;
 use zeroize::Zeroize;
@@ -759,9 +758,13 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
 
     /// Inverse of [`encrypt_with_message_key`](Self::encrypt_with_message_key),
     /// returning the raw plaintext bytes.
+    /// The payload is decoded through [`crate::Nip44Payload`], which bounds the
+    /// encoded length before allocating and rejects any version byte other
+    /// than v2 — the ratchet must not accept frames the public NIP-44 API
+    /// would refuse.
     fn decrypt_with_message_key(message_key: &[u8; 32], ciphertext_b64: &str) -> Result<Vec<u8>> {
-        let decoded = general_purpose::STANDARD.decode(ciphertext_b64)?;
-        let s = <Self as Nip44>::decrypt_v2_bytes(message_key, &decoded)?;
+        let payload = crate::Nip44Payload::decode(ciphertext_b64)?;
+        let s = <Self as Nip44>::decrypt_v2_payload(message_key, &payload)?;
         Ok(s)
     }
 
@@ -972,12 +975,50 @@ impl<K: NostrKeypair> Nip104Crypto for K {}
 mod tests {
     use super::*;
 
+    use base64::engine::{Engine as _, general_purpose};
     use nostro2_traits::NostrSigner as _;
 
     type K = crate::tests::NipTester;
 
     fn shared_secret() -> [u8; 32] {
         [7_u8; 32]
+    }
+
+    /// The ratchet's own decrypt path once accepted any version byte, so a
+    /// payload relabelled away from v2 still decrypted — a frame the public
+    /// NIP-44 API would have refused. The version is part of what makes a
+    /// payload well-formed, and both paths must agree on that.
+    #[test]
+    fn a_message_key_payload_with_a_foreign_version_is_refused() {
+        let message_key = [9_u8; 32];
+        let payload = K::encrypt_with_message_key(&message_key, b"ratchet payload").unwrap();
+        assert_eq!(
+            K::decrypt_with_message_key(&message_key, &payload).unwrap(),
+            b"ratchet payload"
+        );
+
+        let mut raw = general_purpose::STANDARD.decode(&payload).unwrap();
+        assert_eq!(raw[0], crate::VERSION_V2);
+        raw[0] = 0x09;
+        let relabelled = general_purpose::STANDARD.encode(&raw);
+
+        let err = K::decrypt_with_message_key(&message_key, &relabelled).unwrap_err();
+        assert!(
+            matches!(err, Nip104Error::Nip44(crate::Nip44Error::UnknownVersion(0x09))),
+            "the ratchet accepted a non-v2 version byte, got {err:?}"
+        );
+    }
+
+    /// An oversized payload is refused on its encoded length, before it can
+    /// make the ratchet allocate a decode buffer to match.
+    #[test]
+    fn an_oversized_ratchet_payload_is_refused_before_decoding() {
+        let huge = "A".repeat(crate::MAX_PAYLOAD_B64 + 1);
+        let err = K::decrypt_with_message_key(&[9_u8; 32], &huge).unwrap_err();
+        assert!(
+            matches!(err, Nip104Error::Nip44(crate::Nip44Error::InvalidLength)),
+            "got {err:?}"
+        );
     }
 
     #[test]

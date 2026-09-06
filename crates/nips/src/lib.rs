@@ -11,11 +11,13 @@ pub(crate) mod redact;
 mod nip_104;
 mod nip_17;
 mod nip_44;
+mod nip_44_payload;
 mod nip_46;
 mod nip_59;
 
 pub use nip_17::*;
 pub use nip_44::*;
+pub use nip_44_payload::*;
 pub use nip_46::*;
 pub use nip_59::*;
 pub use nip_104::*;

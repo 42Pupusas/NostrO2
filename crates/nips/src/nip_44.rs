@@ -404,16 +404,32 @@ pub trait Nip44: nostro2::NostrKeypair {
         conversation_key: &[u8; 32],
         decoded: &[u8],
     ) -> Result<Vec<u8>, Nip44Error> {
-        let dlen = decoded.len();
-        if !(99..=65603).contains(&dlen) {
-            return Err(Nip44Error::InvalidLength);
-        }
-        let nonce: [u8; 32] = decoded[1..33].try_into()?;
-        let ciphertext = &decoded[33..dlen - 32];
-        let mac = &decoded[dlen - 32..];
+        let payload = crate::nip_44_payload::Nip44Payload::from_bytes(zeroize::Zeroizing::new(
+            decoded.to_vec(),
+        ))?;
+        Self::decrypt_v2_payload(conversation_key, &payload)
+    }
+
+    /// Decrypt a payload whose frame has already been validated by
+    /// [`crate::Nip44Payload`], returning the raw plaintext bytes.
+    ///
+    /// Taking the validated type rather than a byte slice means the length and
+    /// version checks cannot be skipped by a caller that decoded its own
+    /// base64.
+    ///
+    /// # Errors
+    /// - `MacMismatch`: authentication tag mismatch.
+    /// - `InvalidPrefixLen` / `InvalidLength`: padding or length-prefix
+    ///   inconsistency.
+    fn decrypt_v2_payload(
+        conversation_key: &[u8; 32],
+        payload: &crate::nip_44_payload::Nip44Payload,
+    ) -> Result<Vec<u8>, Nip44Error> {
+        let nonce = payload.nonce();
+        let ciphertext = payload.ciphertext();
 
         let keys = Self::get_message_keys(conversation_key, &nonce)?;
-        Self::verify_hmac_with_aad(keys.hmac_key.as_slice(), ciphertext, &nonce, mac)?;
+        Self::verify_hmac_with_aad(keys.hmac_key.as_slice(), ciphertext, &nonce, payload.mac())?;
 
         let mut buffer = zeroize::Zeroizing::new(ciphertext.to_vec());
         let mut cipher = chacha20::ChaCha20::new_from_slices(
