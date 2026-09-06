@@ -209,20 +209,23 @@ impl OwnerAttestation {
         self.authorizes(owner, device) && !self.is_expired_at(now)
     }
 
-    /// Verify that `event` is an owner grant binding `device` to `owner`.
+    /// Verify that `event` is an owner grant binding `device` to `owner`, with
+    /// **expiry left unchecked**.
     ///
-    /// This is the single call a router needs: it re-verifies the signature
-    /// and both identities together, so there is no way to check one and
-    /// forget the other.
-    ///
-    /// **Expiry is not checked**, because this call has no clock. A grant that
-    /// carries an expiration still passes here after it lapses. Callers that
-    /// know the time should use [`Self::verify_at`].
+    /// The suffix is the warning: a grant that carries an expiration still
+    /// passes here after it lapses, so a caller holding this result must
+    /// enforce [`Self::expires_at`] itself. Prefer [`Self::verify_at`] wherever
+    /// a clock is available — including this manager's own handshakes, which
+    /// use it.
     ///
     /// # Errors
     /// [`Nip104Error::InvalidInvite`] if the event is malformed, unsigned, or
     /// does not bind exactly this owner and device.
-    pub fn verify(event: &nostro2::NostrNote, owner: &str, device: &str) -> Result<Self> {
+    pub fn verify_without_expiry(
+        event: &nostro2::NostrNote,
+        owner: &str,
+        device: &str,
+    ) -> Result<Self> {
         let attestation = Self::from_event(event)?;
         if !attestation.authorizes(owner, device) {
             return Err(Nip104Error::InvalidInvite(
@@ -235,8 +238,8 @@ impl OwnerAttestation {
     /// Verify that `event` is an owner grant binding `device` to `owner` and
     /// still valid at `now` (unix seconds).
     ///
-    /// The expiry-aware form of [`Self::verify`], and the one to prefer
-    /// wherever a clock is available.
+    /// The expiry-aware form of [`Self::verify_without_expiry`], and the one
+    /// to prefer wherever a clock is available.
     ///
     /// # Errors
     /// As [`Self::verify`], plus [`Nip104Error::InvalidInvite`] if the grant
@@ -247,7 +250,7 @@ impl OwnerAttestation {
         device: &str,
         now: i64,
     ) -> Result<Self> {
-        let attestation = Self::verify(event, owner, device)?;
+        let attestation = Self::verify_without_expiry(event, owner, device)?;
         if attestation.is_expired_at(now) {
             return Err(Nip104Error::InvalidInvite(
                 "owner attestation has expired".into(),
@@ -280,7 +283,7 @@ mod tests {
         assert_eq!(issued.device(), device);
 
         let verified =
-            OwnerAttestation::verify(issued.event(), &owner.public_key(), &device).unwrap();
+            OwnerAttestation::verify_without_expiry(issued.event(), &owner.public_key(), &device).unwrap();
         assert!(verified.authorizes(&owner.public_key(), &device));
     }
 
@@ -293,7 +296,8 @@ mod tests {
         let issued = OwnerAttestation::issue(&owner, &device, NOW).unwrap();
         assert!(!issued.authorizes(&owner.public_key(), &other_device));
         assert!(
-            OwnerAttestation::verify(issued.event(), &owner.public_key(), &other_device).is_err()
+            OwnerAttestation::verify_without_expiry(issued.event(), &owner.public_key(), &other_device)
+        .is_err()
         );
     }
 
@@ -313,7 +317,8 @@ mod tests {
         assert!(forged.authorizes(&attacker_pubkey, &attacker_pubkey));
         assert!(!forged.authorizes(&victim_owner, &attacker_pubkey));
         assert!(
-            OwnerAttestation::verify(forged.event(), &victim_owner, &attacker_pubkey).is_err(),
+            OwnerAttestation::verify_without_expiry(forged.event(), &victim_owner, &attacker_pubkey)
+        .is_err(),
             "a self-signed grant must not authorize a foreign owner"
         );
     }
@@ -350,7 +355,9 @@ mod tests {
 
         // The clockless call cannot check expiry and says so in its docs; it
         // still accepts the lapsed grant.
-        assert!(OwnerAttestation::verify(grant.event(), &owner_pubkey, &device).is_ok());
+        assert!(
+        OwnerAttestation::verify_without_expiry(grant.event(), &owner_pubkey, &device).is_ok()
+    );
     }
 
     /// A grant with no expiration never lapses, and that is a deliberate

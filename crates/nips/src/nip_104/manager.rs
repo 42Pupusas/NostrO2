@@ -128,6 +128,16 @@ pub struct SessionManager<K: NostrKeypair> {
     /// on the next handshake. Remembering the cutoff is what makes revocation
     /// stick.
     revocations: BTreeMap<SessionKey, i64>,
+    /// When the owner grant backing each owner-grouped session lapses.
+    ///
+    /// A session opened under [`OwnerAttestation`] authorization inherits that
+    /// grant's lifetime: the row here is re-checked at every clock-aware use
+    /// ([`Self::process_event_at`], [`Self::send_at`],
+    /// [`Self::recheck_grants_at`]), so a grant that lapses mid-conversation
+    /// closes the session it opened instead of outliving its authorization.
+    /// Sessions opened without an owner grant have no row and are not
+    /// expiry-gated; revocation is the mechanism that ends those.
+    grant_expiries: BTreeMap<SessionKey, i64>,
     /// What this consumer will accept in an owner grant.
     ///
     /// Held here rather than passed per call so the rules cannot drift between
@@ -146,6 +156,7 @@ impl<K: NostrKeypair> std::fmt::Debug for SessionManager<K> {
             .field("sender_index", &self.sender_index)
             .field("consumed_responses", &self.consumed_responses.len())
             .field("revocations", &self.revocations)
+            .field("grant_expiries", &self.grant_expiries.len())
             .field("grant_policy", &self.grant_policy)
             .finish()
     }
@@ -164,6 +175,7 @@ impl<K: NostrKeypair> SessionManager<K> {
             sender_index: BTreeMap::new(),
             consumed_responses: BTreeSet::new(),
             revocations: BTreeMap::new(),
+            grant_expiries: BTreeMap::new(),
             grant_policy: GrantPolicy::default(),
         }
     }
@@ -233,6 +245,7 @@ impl<K: NostrKeypair> SessionManager<K> {
         // Drop any stale index rows pointing at this slot before we overwrite
         // it, then index the new session's accepted senders.
         self.forget_in_index(&slot);
+        self.grant_expiries.remove(&slot);
         for sender in session.accepted_senders() {
             self.sender_index.insert(sender, slot.clone());
         }
@@ -279,6 +292,11 @@ impl<K: NostrKeypair> SessionManager<K> {
                 .iter()
                 .map(|(slot, cutoff)| (slot.clone(), *cutoff))
                 .collect(),
+            grants: self
+                .grant_expiries
+                .iter()
+                .map(|(slot, expiry)| (slot.clone(), *expiry))
+                .collect(),
         }
     }
 
@@ -305,10 +323,18 @@ impl<K: NostrKeypair> SessionManager<K> {
             self.revocations.insert(slot, merged);
         }
         for ((peer, device), state) in snapshot.sessions {
-            if self.revocations.contains_key(&(peer.clone(), device.clone())) {
+            let slot = (peer.clone(), device.clone());
+            if self.revocations.contains_key(&slot) {
                 continue;
             }
             self.install_session(&peer, &device, Session::from_state(state));
+            // Applied after install_session, which clears any superseded row:
+            // the restored session carries the expiry of the grant it was
+            // opened under, so a grant that lapsed while we were down is dead
+            // the moment we are back.
+            if let Some(expiry) = snapshot.grants.iter().find(|(s, _)| s == &slot) {
+                self.grant_expiries.insert(slot, expiry.1);
+            }
         }
         self.consumed_responses.extend(snapshot.consumed_responses);
     }
@@ -324,6 +350,7 @@ impl<K: NostrKeypair> SessionManager<K> {
     pub fn revoke_device(&mut self, peer: &str, device_id: &str) -> bool {
         let slot = (peer.to_owned(), device_id.to_owned());
         self.forget_in_index(&slot);
+        self.grant_expiries.remove(&slot);
         let Some(record) = self.peers.get_mut(peer) else {
             return false;
         };
@@ -431,6 +458,40 @@ impl<K: NostrKeypair> SessionManager<K> {
     /// Remove every `sender_index` row that currently points at `slot`.
     fn forget_in_index(&mut self, slot: &SessionKey) {
         self.sender_index.retain(|_, v| v != slot);
+    }
+
+    /// End the session at `slot` if the grant behind it has lapsed by `now`.
+    ///
+    /// Called from the clock-aware entry points before any ratchet work, so a
+    /// lapsed session is indistinguishable from one we never held — the
+    /// routing index rows go with it.
+    fn expire_grant_if_lapsed(&mut self, slot: &SessionKey, now: i64) {
+        if self
+            .grant_expiries
+            .get(slot)
+            .is_some_and(|expiry| now >= *expiry)
+        {
+            self.grant_expiries.remove(slot);
+            self.revoke_device(&slot.0, &slot.1);
+        }
+    }
+
+    /// End every session whose grant has lapsed by `now`; returns the count.
+    ///
+    /// For callers that hold the clock only occasionally (a periodic tick,
+    /// a user-facing list): the laziness of the per-use check is otherwise
+    /// invisible, since a session that is never touched never goes away.
+    pub fn recheck_grants_at(&mut self, now: i64) -> usize {
+        let lapsed: Vec<SessionKey> = self
+            .grant_expiries
+            .iter()
+            .filter(|(_, expiry)| now >= **expiry)
+            .map(|(slot, _)| slot.clone())
+            .collect();
+        for slot in &lapsed {
+            self.revoke_device(&slot.0, &slot.1);
+        }
+        lapsed.len()
     }
 
     /// Re-index `slot` from its session's current accepted-sender set, dropping
@@ -599,7 +660,11 @@ impl<K: NostrKeypair> SessionManager<K> {
                 now,
             )?,
             None => {
-                OwnerAttestation::verify(attestation, &claimed_owner, &recovered.invitee_identity)?
+                OwnerAttestation::verify_without_expiry(
+                    attestation,
+                    &claimed_owner,
+                    &recovered.invitee_identity,
+                )?
             }
         };
         // A signature proves the owner said it, not that we accept the terms.
@@ -621,12 +686,26 @@ impl<K: NostrKeypair> SessionManager<K> {
         }
         self.claim_response(response_id)?;
         self.install_session(&claimed_owner, &recovered.invitee_identity, session);
+        // The session inherits the grant's lifetime: once the grant lapses, the
+        // clock-aware entry points close it. install_session cleared any
+        // superseded row, so a re-handshake under a fresh grant replaces it.
+        if let Some(expires_at) = grant.expires_at() {
+            self.grant_expiries.insert(
+                (claimed_owner.clone(), recovered.invitee_identity.clone()),
+                expires_at,
+            );
+        }
         Ok(claimed_owner)
     }
 
     /// Route an inbound kind-[`MESSAGE_EVENT_KIND`] event to the session that
     /// accepts its sender, commit that session's ratchet advance, and return
     /// the decrypted message.
+    ///
+    /// The clock-free form: a session opened under an owner grant stays usable
+    /// here even after that grant lapses — only revocation ends it. Prefer
+    /// [`Self::process_event_at`], which drops the session the moment its
+    /// grant has lapsed.
     ///
     /// Routing is O(log n) via the [`sender_index`](SessionManager): the
     /// event's `pubkey` (the sender's current DH key) is looked up directly,
@@ -635,11 +714,38 @@ impl<K: NostrKeypair> SessionManager<K> {
     /// don't hold, or fails to decrypt (replay/tamper — the codec verifies the
     /// signature).
     pub fn process_event(&mut self, event: &nostro2::NostrNote) -> Option<ReceivedMessage> {
+        self.process_event_inner(event, None)
+    }
+
+    /// Route an inbound message at time `now`, as
+    /// [`Self::process_event`], but first enforce the owner grant behind the
+    /// session it routes to: a grant that has lapsed by `now` drops the
+    /// session (routing index included) and the event is ignored.
+    ///
+    /// This is the form to prefer: without it, a session opened under a
+    /// bounded grant keeps accepting messages for as long as the process
+    /// lives, whatever the grant said.
+    pub fn process_event_at(
+        &mut self,
+        event: &nostro2::NostrNote,
+        now: i64,
+    ) -> Option<ReceivedMessage> {
+        self.process_event_inner(event, Some(now))
+    }
+
+    fn process_event_inner(
+        &mut self,
+        event: &nostro2::NostrNote,
+        now: Option<i64>,
+    ) -> Option<ReceivedMessage> {
         if event.kind != MESSAGE_EVENT_KIND {
             return None;
         }
         // Exact O(log n) route: the sender DH key indexes at most one session.
         let slot = self.sender_index.get(&event.pubkey)?.clone();
+        if let Some(now) = now {
+            self.expire_grant_if_lapsed(&slot, now);
+        }
         let session = self.peers.get_mut(&slot.0)?.devices.get_mut(&slot.1)?;
         let (next, plaintext) = session.plan_receive_event(event).ok()?;
         session.apply(next);
@@ -674,6 +780,39 @@ impl<K: NostrKeypair> SessionManager<K> {
         payload: &[u8],
         created_at: i64,
     ) -> Result<Vec<nostro2::NostrNote>> {
+        self.send_inner(peer, payload, created_at, None)
+    }
+
+    /// Fan out at time `now`, as [`Self::send`], dropping every device whose
+    /// owner grant has lapsed by `now` before anything is encrypted.
+    ///
+    /// This is the form to prefer, for the same reason as
+    /// [`Self::process_event_at`].
+    ///
+    /// # Errors
+    /// As [`Self::send`].
+    pub fn send_at(
+        &mut self,
+        peer: &str,
+        payload: &[u8],
+        created_at: i64,
+        now: i64,
+    ) -> Result<Vec<nostro2::NostrNote>> {
+        self.send_inner(peer, payload, created_at, Some(now))
+    }
+
+    fn send_inner(
+        &mut self,
+        peer: &str,
+        payload: &[u8],
+        created_at: i64,
+        now: Option<i64>,
+    ) -> Result<Vec<nostro2::NostrNote>> {
+        if let Some(now) = now {
+            for device_id in self.devices(peer) {
+                self.expire_grant_if_lapsed(&(peer.to_owned(), device_id), now);
+            }
+        }
         let record = self
             .peers
             .get_mut(peer)
@@ -1454,6 +1593,166 @@ mod tests {
             .receive_invite_response_with_owner(&invite2, &response2, bounded.event())
             .unwrap();
         assert!(alice.has_session(&owner));
+    }
+
+    /// The grant a session was opened under must outlive the session itself:
+    /// once it lapses, the clock-aware receive drops the session rather than
+    /// routing another message into it.
+    #[test]
+    fn a_lapsed_grant_closes_the_session_it_opened() {
+        let mut alice = SessionManager::new(ident(0xd1));
+        let owner_key = ident(0xd2);
+        let owner = owner_key.public_key();
+        let mut bob = SessionManager::new(ident(0xd3));
+
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let response = bob.accept_invite(&invite, Some(&owner), NOW).unwrap();
+        let grant =
+            OwnerAttestation::issue_until(&owner_key, bob.our_pubkey(), NOW, Some(NOW + 100))
+                .unwrap();
+        alice
+            .receive_invite_response_with_owner_at(&invite, &response, grant.event(), NOW)
+            .unwrap();
+        assert!(alice.has_session(&owner));
+
+        // The initiator speaks first; inside the grant's life, traffic flows
+        // both ways.
+        let inbound = bob.send(alice.our_pubkey(), b"inside", NOW + 50).unwrap();
+        assert!(alice.process_event_at(&inbound[0], NOW + 50).is_some());
+        let out = alice.send(&owner, b"reply", NOW + 60).unwrap();
+        assert!(bob.process_event(&out[0]).is_some());
+
+        // One second past expiry, the same peer's message is refused and the
+        // session it would have routed to is gone — routing index included.
+        let late = bob.send(alice.our_pubkey(), b"after", NOW + 101).unwrap();
+        assert!(alice.process_event_at(&late[0], NOW + 101).is_none());
+        assert!(!alice.has_session(&owner));
+        assert_eq!(alice.routing_index_len(), 0);
+        assert!(alice.send(&owner, b"nothing left", NOW + 102).is_err());
+    }
+
+    /// The send path enforces the same lifetime, and drops the device before
+    /// encrypting anything to it.
+    #[test]
+    fn send_at_refuses_a_device_whose_grant_has_lapsed() {
+        let mut alice = SessionManager::new(ident(0xd4));
+        let owner_key = ident(0xd5);
+        let owner = owner_key.public_key();
+        let mut bob = SessionManager::new(ident(0xd6));
+
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let response = bob.accept_invite(&invite, Some(&owner), NOW).unwrap();
+        let grant =
+            OwnerAttestation::issue_until(&owner_key, bob.our_pubkey(), NOW, Some(NOW + 100))
+                .unwrap();
+        alice
+            .receive_invite_response_with_owner_at(&invite, &response, grant.event(), NOW)
+            .unwrap();
+        // Seed the ratchet so alice's send chain opens, then let the grant
+        // lapse and try to fan out to it.
+        let seed = bob.send(alice.our_pubkey(), b"seed", NOW + 10).unwrap();
+        assert!(alice.process_event(&seed[0]).is_some());
+        assert_eq!(
+            alice
+                .send_at(&owner, b"in time", NOW + 20, NOW + 20)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        assert!(alice
+            .send_at(&owner, b"too late", NOW + 101, NOW + 101)
+            .is_err());
+        assert!(!alice.has_session(&owner));
+    }
+
+    /// A snapshot taken while a session was alive must not resurrect it past
+    /// its grant: the expiry rides the snapshot, and restore re-arms the gate.
+    #[test]
+    fn a_restored_session_still_remembers_its_grant_expiry() {
+        let mut alice = SessionManager::new(ident(0xd7));
+        let owner_key = ident(0xd8);
+        let owner = owner_key.public_key();
+        let mut bob = SessionManager::new(ident(0xd9));
+
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let response = bob.accept_invite(&invite, Some(&owner), NOW).unwrap();
+        let grant =
+            OwnerAttestation::issue_until(&owner_key, bob.our_pubkey(), NOW, Some(NOW + 100))
+                .unwrap();
+        alice
+            .receive_invite_response_with_owner_at(&invite, &response, grant.event(), NOW)
+            .unwrap();
+        let snapshot = alice.snapshot();
+        assert_eq!(snapshot.grant_count(), 1);
+
+        let mut alice2 = SessionManager::new(ident(0xd7));
+        alice2.restore(snapshot);
+        assert!(alice2.has_session(&owner));
+
+        let late = bob.send(alice.our_pubkey(), b"after restart", NOW + 101).unwrap();
+        assert!(alice2.process_event_at(&late[0], NOW + 101).is_none());
+        assert!(!alice2.has_session(&owner));
+    }
+
+    /// One owner, two devices, two grants: the sweep ends only the lapsed one.
+    #[test]
+    fn recheck_grants_at_ends_exactly_the_lapsed_sessions() {
+        let mut alice = SessionManager::new(ident(0xda));
+        let owner_key = ident(0xdb);
+        let owner = owner_key.public_key();
+        let mut bob = SessionManager::new(ident(0xdc));
+        let mut carol = SessionManager::new(ident(0xdd));
+
+        let short = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let short_response = bob.accept_invite(&short, Some(&owner), NOW).unwrap();
+        let short_grant = OwnerAttestation::issue_until(
+            &owner_key,
+            bob.our_pubkey(),
+            NOW,
+            Some(NOW + 50),
+        )
+        .unwrap();
+        alice
+            .receive_invite_response_with_owner_at(
+                &short,
+                &short_response,
+                short_grant.event(),
+                NOW,
+            )
+            .unwrap();
+
+        let long = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let long_response = carol.accept_invite(&long, Some(&owner), NOW).unwrap();
+        let long_grant = OwnerAttestation::issue_until(
+            &owner_key,
+            carol.our_pubkey(),
+            NOW,
+            Some(NOW + 500),
+        )
+        .unwrap();
+        alice
+            .receive_invite_response_with_owner_at(&long, &long_response, long_grant.event(), NOW)
+            .unwrap();
+
+        assert_eq!(alice.devices(&owner).len(), 2);
+
+        // Both initiators open their send chains so alice can fan out later.
+        let m1 = bob.send(alice.our_pubkey(), b"bob up", NOW + 5).unwrap();
+        let m2 = carol.send(alice.our_pubkey(), b"carol up", NOW + 5).unwrap();
+        assert!(alice.process_event(&m1[0]).is_some());
+        assert!(alice.process_event(&m2[0]).is_some());
+
+        assert_eq!(alice.recheck_grants_at(NOW + 10), 0);
+        assert_eq!(alice.recheck_grants_at(NOW + 100), 1);
+        assert_eq!(alice.devices(&owner).len(), 1);
+        assert_eq!(
+            alice
+                .send(&owner, b"survivor only", NOW + 101)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     /// A grant may not exceed the lifetime the consumer honours, even though

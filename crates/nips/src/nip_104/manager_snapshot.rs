@@ -36,6 +36,13 @@ pub struct ManagerSnapshot {
     /// because the restored manager would accept that grant on the next
     /// handshake.
     pub revocations: Vec<(SessionSlot, i64)>,
+    /// Grant expiries backing live sessions, as `((owner, device), expires_at)`.
+    ///
+    /// Persisted with the sessions for the same reason the other history is: a
+    /// grant that lapses while the manager is down must still be dead on
+    /// restore, and a session restored without its expiry would live forever
+    /// again.
+    pub grants: Vec<(SessionSlot, i64)>,
 }
 
 impl ManagerSnapshot {
@@ -57,12 +64,19 @@ impl ManagerSnapshot {
         self.revocations.len()
     }
 
-    /// Whether the snapshot holds no sessions, handshake history, or
-    /// revocations.
+    /// Number of grant expiries carried.
+    #[must_use]
+    pub const fn grant_count(&self) -> usize {
+        self.grants.len()
+    }
+
+    /// Whether the snapshot holds no sessions, handshake history, revocations,
+    /// or grant expiries.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.sessions.is_empty()
             && self.consumed_responses.is_empty()
             && self.revocations.is_empty()
+            && self.grants.is_empty()
     }
 }
