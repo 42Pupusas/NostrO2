@@ -324,6 +324,17 @@ struct PoolForwarder {
     guard: std::sync::Arc<crate::guard::DriverGuard>,
 }
 
+/// The outcome of claiming delivery of one inbound event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Claim {
+    /// This forwarder owns delivery of the event.
+    Claimed,
+    /// Another relay already delivered it; drop this copy.
+    Duplicate,
+    /// The event carries no note id, so it is never deduplicated.
+    NotDeduplicated,
+}
+
 impl PoolForwarder {
     fn spawn(
         relay: crate::relay::NostrRelay,
@@ -343,10 +354,19 @@ impl PoolForwarder {
                 // to notes: a lifecycle event is never a duplicate.
                 while let Some(event) = reader.recv_event_blocking() {
                     let event = crate::pool_event::PoolEvent::from_driver(&url, event);
-                    if Self::is_duplicate(&event, &seen) {
+                    // Claiming the id is what suppresses the copies arriving
+                    // from the pool's other relays, so the claim is only sound
+                    // if this forwarder goes on to deliver the event.
+                    let claimed = Self::claim(&event, &seen);
+                    if claimed == Claim::Duplicate {
                         continue;
                     }
-                    if stream.push(event).is_err() {
+                    if let Err(rejected) = stream.push(event) {
+                        // The queue is full and this copy is lost. Release the
+                        // claim so a copy from another relay can still be
+                        // delivered; keeping it would turn a transient backlog
+                        // into permanent loss of the event.
+                        Self::release(&rejected, &seen);
                         log::warn!("pool stream is full, dropped an event");
                     }
                 }
@@ -359,14 +379,42 @@ impl PoolForwarder {
         }
     }
 
-    fn is_duplicate(event: &crate::pool_event::PoolEvent, seen: &nostro2_cache::Cache) -> bool {
+    /// The note id an event deduplicates on, if it has one. Lifecycle frames
+    /// and non-note messages carry none and are never deduplicated.
+    fn dedup_id(event: &crate::pool_event::PoolEvent) -> Option<&str> {
         let crate::pool_event::PoolEvent::Message(_, event) = event else {
-            return false;
+            return None;
         };
         let nostro2::NostrRelayEvent::NewNote(.., note) = event.as_ref() else {
-            return false;
+            return None;
         };
-        note.id.as_ref().is_some_and(|id| !seen.insert(id.clone()))
+        note.id.as_deref()
+    }
+
+    /// Claim delivery of `event`, reporting whether another relay got there
+    /// first. The claim is atomic, so two forwarders racing on the same note
+    /// cannot both win.
+    fn claim(event: &crate::pool_event::PoolEvent, seen: &nostro2_cache::Cache) -> Claim {
+        let Some(id) = Self::dedup_id(event) else {
+            return Claim::NotDeduplicated;
+        };
+        if seen.insert(id.to_owned()) {
+            Claim::Claimed
+        } else {
+            Claim::Duplicate
+        }
+    }
+
+    /// Give up a claim made by [`claim`](Self::claim) after failing to deliver.
+    fn release(event: &crate::pool_event::PoolEvent, seen: &nostro2_cache::Cache) {
+        if let Some(id) = Self::dedup_id(event) {
+            seen.remove(id);
+        }
+    }
+
+    #[cfg(test)]
+    fn is_duplicate(event: &crate::pool_event::PoolEvent, seen: &nostro2_cache::Cache) -> bool {
+        Self::claim(event, seen) == Claim::Duplicate
     }
 }
 
@@ -431,6 +479,49 @@ mod tests {
 
         assert!(!PoolForwarder::is_duplicate(&event, &seen));
         assert!(PoolForwarder::is_duplicate(&event, &seen));
+    }
+
+    /// A claim is a promise to deliver. When the queue is full the promise is
+    /// broken, so releasing it lets another relay's copy through; otherwise a
+    /// momentary backlog loses the event for good.
+    #[test]
+    fn a_released_claim_lets_another_relay_deliver_the_note() {
+        let seen = nostro2_cache::Cache::new(16);
+        let note = nostro2::NostrNote {
+            id: Some("contested-id".to_owned()),
+            ..Default::default()
+        };
+        let event = message(nostro2::NostrRelayEvent::NewNote(
+            nostro2::RelayEventTag::Event,
+            "sub".to_owned(),
+            note,
+        ));
+
+        // First relay claims it, then fails to deliver and releases.
+        assert_eq!(PoolForwarder::claim(&event, &seen), Claim::Claimed);
+        PoolForwarder::release(&event, &seen);
+
+        // A second relay's copy is still deliverable.
+        assert_eq!(
+            PoolForwarder::claim(&event, &seen),
+            Claim::Claimed,
+            "a released note was suppressed as a duplicate of one never delivered"
+        );
+        // And once that one succeeds, further copies are duplicates again.
+        assert_eq!(PoolForwarder::claim(&event, &seen), Claim::Duplicate);
+    }
+
+    /// Releasing an event that carries no id must not disturb the cache.
+    #[test]
+    fn releasing_a_lifecycle_event_is_harmless() {
+        let seen = nostro2_cache::Cache::new(16);
+        let url =
+            std::sync::Arc::new(crate::url::RelayUrl::parse("wss://relay.example.com").unwrap());
+        let event = crate::pool_event::PoolEvent::Disconnected(url, None);
+
+        assert_eq!(PoolForwarder::claim(&event, &seen), Claim::NotDeduplicated);
+        PoolForwarder::release(&event, &seen);
+        assert!(seen.is_empty());
     }
 
     // Two relays both dropping is two real events, not a duplicate. Only

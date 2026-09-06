@@ -521,9 +521,13 @@ impl<K: NostrKeypair> GroupManager<K> {
             .and_then(|g| g.sending.as_mut())
             .ok_or(Nip104Error::SessionNotReady)?;
         let key_id = send.state.key_id();
-        let (message_number, ciphertext_b64) = send.state.encrypt::<K>(plaintext)?;
-        let content = Self::encode_outer_content(key_id, message_number, &ciphertext_b64)?;
 
+        // Plan the whole event — cipher, framing, and signature — before
+        // committing the chain step. Advancing first would consume a message
+        // number on any later failure and return nothing to publish, leaving
+        // a permanent gap in the sequence receivers expect.
+        let plan = send.state.plan_encrypt::<K>(plaintext)?;
+        let content = Self::encode_outer_content(key_id, plan.message_number, &plan.ciphertext)?;
         let signer =
             K::from_secret_bytes(&send.sender_event_secret).map_err(Nip104Error::Signer)?;
         let mut note = nostro2::NostrNote {
@@ -535,6 +539,8 @@ impl<K: NostrKeypair> GroupManager<K> {
         };
         note.sign_with(&signer)
             .map_err(|_| Nip104Error::Signer(nostro2_traits::SignerError::InvalidSignature))?;
+
+        send.state.apply_encrypt(plan);
         Ok(note)
     }
 

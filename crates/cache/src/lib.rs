@@ -68,6 +68,17 @@ impl Cache {
         cache.get(id).is_some()
     }
 
+    /// Forget an event ID, returning whether it was present.
+    ///
+    /// [`insert`](Self::insert) doubles as a claim: the first caller to insert
+    /// an id owns delivery of that event. A caller that then fails to deliver
+    /// it must release the claim, or every later copy of the same event is
+    /// suppressed as a duplicate of one that never arrived.
+    pub fn remove(&self, id: &str) -> bool {
+        let mut cache = self.cache.lock().unwrap();
+        cache.pop(id).is_some()
+    }
+
     /// Get the current number of cached event IDs
     pub fn len(&self) -> usize {
         self.cache.lock().unwrap().len()
@@ -115,6 +126,24 @@ mod tests {
         assert!(cache.contains("id2"));
         assert!(cache.contains("id3"));
         assert!(cache.contains("id4"));
+    }
+
+    #[test]
+    fn a_removed_id_can_be_inserted_again() {
+        let cache = Cache::new(10);
+        assert!(cache.insert("id1".to_string()));
+        assert!(!cache.insert("id1".to_string()));
+
+        assert!(cache.remove("id1"));
+        assert!(!cache.contains("id1"));
+        // The id is claimable again, which is the whole point of releasing it.
+        assert!(cache.insert("id1".to_string()));
+    }
+
+    #[test]
+    fn removing_an_absent_id_reports_it() {
+        let cache = Cache::new(10);
+        assert!(!cache.remove("never-seen"));
     }
 
     #[test]

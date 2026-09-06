@@ -209,7 +209,7 @@ impl SenderKeyState {
         next_state.iteration = next_state
             .iteration
             .checked_add(1)
-            .ok_or(Nip104Error::SessionNotReady)?;
+            .ok_or(Nip104Error::ChainExhausted)?;
 
         let ciphertext = K::encrypt_with_message_key(&message_key, plaintext)?;
         Ok(SenderKeyEncryptPlan {
@@ -313,7 +313,7 @@ impl SenderKeyState {
             self.iteration = self
                 .iteration
                 .checked_add(1)
-                .ok_or(Nip104Error::SessionNotReady)?;
+                .ok_or(Nip104Error::ChainExhausted)?;
         }
 
         // Now at message_number: derive its key and advance once more.
@@ -323,7 +323,7 @@ impl SenderKeyState {
         self.iteration = self
             .iteration
             .checked_add(1)
-            .ok_or(Nip104Error::SessionNotReady)?;
+            .ok_or(Nip104Error::ChainExhausted)?;
         Self::prune_skipped(&mut self.skipped_message_keys);
 
         K::decrypt_with_message_key(&message_key, ciphertext_b64)
@@ -523,7 +523,7 @@ mod tests {
         let sender = SenderKeyState::new(1, &ck, u32::MAX);
         assert!(matches!(
             sender.plan_encrypt::<K>(b"boom"),
-            Err(Nip104Error::SessionNotReady)
+            Err(Nip104Error::ChainExhausted)
         ));
     }
 

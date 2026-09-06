@@ -68,6 +68,9 @@ pub enum Nip104Error {
     UnexpectedSender,
     /// More than [`MAX_SKIP`] messages would have to be skipped.
     TooManySkippedMessages,
+    /// A chain counter reached its maximum; the session must be re-established
+    /// rather than reusing a message number.
+    ChainExhausted,
     /// The encrypted header could not be decrypted with any of our keys.
     InvalidHeader,
     /// An invite or invite-response was malformed, unsigned, or failed to
@@ -96,6 +99,7 @@ impl std::fmt::Display for Nip104Error {
             Self::SessionNotReady => f.write_str("session not ready: missing key material"),
             Self::UnexpectedSender => f.write_str("envelope sender matches no known chain"),
             Self::TooManySkippedMessages => f.write_str("too many skipped messages"),
+            Self::ChainExhausted => f.write_str("chain counter exhausted"),
             Self::InvalidHeader => f.write_str("could not decrypt message header"),
             Self::InvalidInvite(e) => write!(f, "invalid invite: {e}"),
             Self::UnknownPeer(p) => write!(f, "no session with peer {p}"),
@@ -775,7 +779,13 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
             next_public_key: state.our_next_nostr_key.public_key.clone(),
             previous_chain_length: state.previous_sending_chain_message_count,
         };
-        state.sending_chain_message_number += 1;
+        // Checked, like the group sender-key chain: an exhausted counter is a
+        // refusal to encrypt, not a panic in a debug build and a silent wrap
+        // to a reused message number in a release one.
+        state.sending_chain_message_number = state
+            .sending_chain_message_number
+            .checked_add(1)
+            .ok_or(Nip104Error::ChainExhausted)?;
 
         let ciphertext = Self::encrypt_with_message_key(&message_key, plaintext)?;
         Ok((header, ciphertext))
@@ -806,7 +816,10 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
         let outs = Self::kdf(&receiving_chain_key, &[1_u8], 2);
         state.receiving_chain_key = Some(outs[0].to_hex());
         let message_key = outs[1];
-        state.receiving_chain_message_number += 1;
+        state.receiving_chain_message_number = state
+            .receiving_chain_message_number
+            .checked_add(1)
+            .ok_or(Nip104Error::ChainExhausted)?;
 
         Self::decrypt_with_message_key(&message_key, ciphertext)
     }
@@ -865,7 +878,10 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
             entry
                 .message_keys
                 .insert(state.receiving_chain_message_number, outs[1].to_hex());
-            state.receiving_chain_message_number += 1;
+            state.receiving_chain_message_number = state
+                .receiving_chain_message_number
+                .checked_add(1)
+                .ok_or(Nip104Error::ChainExhausted)?;
         }
         Self::prune_skipped(&mut entry.message_keys);
         Ok(())
@@ -1225,6 +1241,23 @@ mod tests {
         ));
     }
 
+    /// An exhausted sending counter must refuse to encrypt rather than wrap
+    /// to zero and reuse a message number, which would reuse a message key
+    /// against the same chain.
+    #[test]
+    fn an_exhausted_sending_counter_refuses_to_encrypt() {
+        let alice_secret = [5_u8; 32];
+        let bob_pub = K::from_secret_bytes(&[6_u8; 32]).unwrap().pubkey_bytes();
+        let mut alice =
+            Session::<K>::new_initiator(&bob_pub, &alice_secret, &shared_secret()).unwrap();
+
+        alice.state.sending_chain_message_number = u32::MAX;
+        assert!(matches!(
+            alice.plan_send(b"overflow"),
+            Err(Nip104Error::ChainExhausted)
+        ));
+    }
+
     #[test]
     fn unknown_sender_rejected() {
         let bob_secret = [2_u8; 32];
@@ -1308,6 +1341,7 @@ mod tests {
             Nip104Error::SessionNotReady,
             Nip104Error::UnexpectedSender,
             Nip104Error::TooManySkippedMessages,
+            Nip104Error::ChainExhausted,
             Nip104Error::InvalidHeader,
             Nip104Error::InvalidInvite("bad layer".into()),
             Nip104Error::UnknownPeer("npub1xyz".into()),

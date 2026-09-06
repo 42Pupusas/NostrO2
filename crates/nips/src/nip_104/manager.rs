@@ -368,9 +368,14 @@ impl<K: NostrKeypair> SessionManager<K> {
     /// Devices that cannot send yet (their first inbound message hasn't
     /// arrived) are skipped. The returned order follows sorted device id.
     ///
+    /// All devices are planned before any is committed, so a failure on the
+    /// third device does not leave the first two advanced with their events
+    /// discarded. Either every session moves and the caller gets every event,
+    /// or nothing moves at all.
+    ///
     /// # Errors
     /// [`Nip104Error::UnknownPeer`] if we hold no sessions for `peer`; plus any
-    /// per-session send failure.
+    /// per-session send failure, in which case no session has advanced.
     pub fn send(
         &mut self,
         peer: &str,
@@ -383,14 +388,21 @@ impl<K: NostrKeypair> SessionManager<K> {
             .filter(|p| !p.devices.is_empty())
             .ok_or_else(|| Nip104Error::UnknownPeer(peer.to_owned()))?;
 
-        let mut events = Vec::with_capacity(record.devices.len());
-        for session in record.devices.values_mut() {
+        let mut planned = Vec::with_capacity(record.devices.len());
+        for (device_id, session) in &record.devices {
             if !session.can_send() {
                 continue;
             }
             let (next, event) = session.plan_send_event(payload, created_at)?;
-            session.apply(next);
-            events.push(event);
+            planned.push((device_id.clone(), next, event));
+        }
+
+        let mut events = Vec::with_capacity(planned.len());
+        for (device_id, next, event) in planned {
+            if let Some(session) = record.devices.get_mut(&device_id) {
+                session.apply(next);
+                events.push(event);
+            }
         }
         Ok(events)
     }
@@ -738,6 +750,67 @@ mod tests {
             alice.process_event(&first[0]).is_none(),
             "a replayed message must not decrypt again"
         );
+    }
+
+    /// A fan-out that fails partway must not leave earlier devices advanced
+    /// with their events thrown away: those ratchet steps would be lost, and
+    /// repeated failures would push the peer past its skip tolerance.
+    #[test]
+    fn a_failed_fan_out_advances_no_session() {
+        let mut alice = SessionManager::new(ident(0xd1));
+        let owner_key = ident(0xd2);
+        let owner = owner_key.public_key();
+
+        // Two devices under one owner, both able to send.
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        for seed in [0xd3_u8, 0xd4] {
+            let identity = ident(seed);
+            let pubkey = identity.public_key();
+            let grant = OwnerAttestation::issue(&owner_key, &pubkey, NOW).unwrap();
+            let mut dev = SessionManager::new(identity);
+            let resp = dev.accept_invite(&invite, Some(&owner), NOW).unwrap();
+            alice
+                .receive_invite_response_with_owner(&invite, &resp, grant.event())
+                .unwrap();
+            let up = dev.send(alice.our_pubkey(), b"up", NOW).unwrap();
+            alice.process_event(&up[0]).unwrap();
+        }
+        assert_eq!(alice.devices(&owner).len(), 2);
+
+        // Exhaust the *second* device's counter so planning fails after the
+        // first device has already been planned.
+        let device_ids = alice.devices(&owner);
+        let doomed = device_ids.last().unwrap().clone();
+        let before: Vec<crate::SessionState> = alice
+            .sessions()
+            .map(|(_, state)| state.clone())
+            .collect();
+        alice
+            .peers
+            .get_mut(&owner)
+            .unwrap()
+            .devices
+            .get_mut(&doomed)
+            .unwrap()
+            .state
+            .sending_chain_message_number = u32::MAX;
+
+        let err = alice.send(&owner, b"fan out", NOW).unwrap_err();
+        assert!(matches!(err, Nip104Error::ChainExhausted));
+
+        // The healthy device's chain is exactly where it was.
+        let after: Vec<crate::SessionState> = alice
+            .sessions()
+            .map(|(_, state)| state.clone())
+            .collect();
+        let healthy_before = &before[0];
+        let healthy_after = &after[0];
+        assert_eq!(
+            healthy_before.sending_chain_message_number,
+            healthy_after.sending_chain_message_number,
+            "a failed fan-out advanced a session it produced no event for"
+        );
+        assert_eq!(healthy_before.sending_chain_key, healthy_after.sending_chain_key);
     }
 
     #[test]
