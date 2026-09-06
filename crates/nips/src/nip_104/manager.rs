@@ -120,6 +120,14 @@ pub struct SessionManager<K: NostrKeypair> {
     /// produces a still-valid event that a string-keyed set would not
     /// recognise as the response it already consumed.
     consumed_responses: BTreeSet<nostro2::NostrEventId>,
+    /// `(owner, device)` → the cutoff instant of the newest revocation seen.
+    ///
+    /// Dropping the session is not enough on its own: the revoked device still
+    /// holds its signed grant, and a grant is all an invite handshake asks
+    /// for, so a manager that only forgot the session would re-file the device
+    /// on the next handshake. Remembering the cutoff is what makes revocation
+    /// stick.
+    revocations: BTreeMap<SessionKey, i64>,
 }
 
 /// The identity keypair is never rendered: a manager is exactly the kind of
@@ -132,6 +140,7 @@ impl<K: NostrKeypair> std::fmt::Debug for SessionManager<K> {
             .field("peers", &self.peers)
             .field("sender_index", &self.sender_index)
             .field("consumed_responses", &self.consumed_responses.len())
+            .field("revocations", &self.revocations)
             .finish()
     }
 }
@@ -148,6 +157,7 @@ impl<K: NostrKeypair> SessionManager<K> {
             peers: BTreeMap::new(),
             sender_index: BTreeMap::new(),
             consumed_responses: BTreeSet::new(),
+            revocations: BTreeMap::new(),
         }
     }
 
@@ -242,6 +252,11 @@ impl<K: NostrKeypair> SessionManager<K> {
                 })
                 .collect(),
             consumed_responses: self.consumed_responses.iter().copied().collect(),
+            revocations: self
+                .revocations
+                .iter()
+                .map(|(slot, cutoff)| (slot.clone(), *cutoff))
+                .collect(),
         }
     }
 
@@ -250,9 +265,27 @@ impl<K: NostrKeypair> SessionManager<K> {
     ///
     /// Consumed responses are merged rather than replaced: a handshake that is
     /// spent in either the snapshot or this manager is spent in the result, so
-    /// restoring can only ever narrow what a replay can do.
+    /// restoring can only ever narrow what a replay can do. Revocations merge
+    /// the same way, by latest cutoff.
+    ///
+    /// Revocations are merged *before* the sessions are installed, and any
+    /// session naming a revoked device is then dropped: restoring a snapshot
+    /// taken before a revocation must not resurrect the session that
+    /// revocation removed.
     pub fn restore(&mut self, snapshot: super::ManagerSnapshot) {
+        for (slot, cutoff) in snapshot.revocations {
+            let merged = self
+                .revocations
+                .get(&slot)
+                .copied()
+                .unwrap_or(i64::MIN)
+                .max(cutoff);
+            self.revocations.insert(slot, merged);
+        }
         for ((peer, device), state) in snapshot.sessions {
+            if self.revocations.contains_key(&(peer.clone(), device.clone())) {
+                continue;
+            }
             self.install_session(&peer, &device, Session::from_state(state));
         }
         self.consumed_responses.extend(snapshot.consumed_responses);
@@ -291,6 +324,86 @@ impl<K: NostrKeypair> SessionManager<K> {
             self.sender_index.retain(|_, v| v != &slot);
         }
         record.devices.len()
+    }
+
+    /// **Owner side.** Sign a revocation of `device` under our own identity,
+    /// apply it locally, and return the event to publish.
+    ///
+    /// The manager's identity signs, so this is only meaningful for devices we
+    /// authorized ourselves; revoking someone else's device is not something
+    /// this key can say.
+    ///
+    /// # Errors
+    /// [`Nip104Error::Signer`] if signing fails.
+    pub fn revoke_own_device(
+        &mut self,
+        device: &str,
+        revoked_at: i64,
+    ) -> Result<nostro2::NostrNote> {
+        let revocation = super::OwnerRevocation::issue(&self.identity, device, revoked_at)?;
+        self.record_revocation(&revocation);
+        Ok(revocation.event().clone())
+    }
+
+    /// Apply an owner-signed revocation received from the wire: drop the named
+    /// device's session and remember the cutoff so a stale grant cannot
+    /// re-establish it.
+    ///
+    /// This is the receiving half of the revocation transport. The event is
+    /// verified here — kind, device tag, and the owner's signature — so a
+    /// caller cannot apply an unauthenticated revocation by accident, and one
+    /// device cannot revoke a sibling: the revocation's author *is* the owner
+    /// it revokes for.
+    ///
+    /// Returns whether a live session was dropped. A revocation for a device we
+    /// hold no session with is still recorded, since it must outrank a grant
+    /// that has not arrived yet.
+    ///
+    /// # Errors
+    /// [`Nip104Error::InvalidInvite`] if the event is not a valid revocation.
+    pub fn apply_revocation(&mut self, event: &nostro2::NostrNote) -> Result<bool> {
+        let revocation = super::OwnerRevocation::from_event(event)?;
+        Ok(self.record_revocation(&revocation))
+    }
+
+    /// Record a already-verified [`super::OwnerRevocation`], dropping the
+    /// session it names.
+    ///
+    /// Only ever moves a cutoff forward: a replayed older revocation must not
+    /// walk the cutoff back and re-admit grants a newer one already killed.
+    pub fn record_revocation(&mut self, revocation: &super::OwnerRevocation) -> bool {
+        let slot = (
+            revocation.owner().to_owned(),
+            revocation.device().to_owned(),
+        );
+        let cutoff = self
+            .revocations
+            .get(&slot)
+            .copied()
+            .unwrap_or(i64::MIN)
+            .max(revocation.revoked_at());
+        self.revocations.insert(slot, cutoff);
+        self.revoke_device(revocation.owner(), revocation.device())
+    }
+
+    /// Whether `grant` is dead under a revocation this manager has seen.
+    ///
+    /// A grant issued strictly after the newest cutoff survives — that is an
+    /// owner re-authorizing a device it had revoked.
+    #[must_use]
+    pub fn is_revoked(&self, grant: &OwnerAttestation) -> bool {
+        let slot = (grant.owner().to_owned(), grant.device().to_owned());
+        self.revocations
+            .get(&slot)
+            .is_some_and(|cutoff| grant.event().created_at <= *cutoff)
+    }
+
+    /// The revocation cutoff recorded for `(owner, device)`, if any.
+    #[must_use]
+    pub fn revocation_cutoff(&self, owner: &str, device: &str) -> Option<i64> {
+        self.revocations
+            .get(&(owner.to_owned(), device.to_owned()))
+            .copied()
     }
 
     /// Remove every `sender_index` row that currently points at `slot`.
@@ -452,7 +565,7 @@ impl<K: NostrKeypair> SessionManager<K> {
         // Binds the grant's signer, the claimed owner, and the authenticated
         // device in one check; a grant for another device, or signed by anyone
         // but the claimed owner, fails here.
-        match now {
+        let grant = match now {
             Some(now) => OwnerAttestation::verify_at(
                 attestation,
                 &claimed_owner,
@@ -463,6 +576,15 @@ impl<K: NostrKeypair> SessionManager<K> {
                 OwnerAttestation::verify(attestation, &claimed_owner, &recovered.invitee_identity)?
             }
         };
+        // A valid signature is not enough: the device may hold a grant the
+        // owner has since withdrawn. Without this the transport would be
+        // decorative, since the revoked device could simply hand its old grant
+        // to the next handshake and be re-filed under the owner.
+        if self.is_revoked(&grant) {
+            return Err(Nip104Error::InvalidInvite(
+                "owner attestation was revoked by its owner".into(),
+            ));
+        }
         self.claim_response(response_id)?;
         self.install_session(&claimed_owner, &recovered.invitee_identity, session);
         Ok(claimed_owner)
@@ -1008,6 +1130,207 @@ mod tests {
             .collect();
         assert_eq!(honest_hits.len(), 1);
         assert_eq!(honest_hits[0].plaintext, b"owner mail");
+    }
+
+    /// The property the whole transport exists for. Dropping the session is
+    /// not revocation: the revoked device still holds its signed grant, and a
+    /// grant is all a handshake asks for. Without the remembered cutoff the
+    /// device walks straight back in on the next invite.
+    #[test]
+    fn a_revoked_grant_cannot_re_establish_a_session() {
+        let mut alice = SessionManager::new(ident(0xd1));
+        let owner_key = ident(0xd2);
+        let owner = owner_key.public_key();
+        let mut bob = SessionManager::new(ident(0xd3));
+
+        let grant = OwnerAttestation::issue(&owner_key, bob.our_pubkey(), NOW).unwrap();
+
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let response = bob.accept_invite(&invite, Some(&owner), NOW).unwrap();
+        alice
+            .receive_invite_response_with_owner(&invite, &response, grant.event())
+            .unwrap();
+        assert!(alice.has_session(&owner));
+
+        // The owner revokes the device and publishes the statement.
+        let revocation =
+            super::super::OwnerRevocation::issue(&owner_key, bob.our_pubkey(), NOW + 10).unwrap();
+        assert!(
+            alice.apply_revocation(revocation.event()).unwrap(),
+            "applying the revocation should have dropped the live session"
+        );
+        assert!(!alice.has_session(&owner));
+
+        // The revoked device retries with the very same still-valid grant.
+        let invite2 = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let mut bob_again = SessionManager::new(ident(0xd3));
+        let response2 = bob_again.accept_invite(&invite2, Some(&owner), NOW).unwrap();
+        let result =
+            alice.receive_invite_response_with_owner(&invite2, &response2, grant.event());
+
+        assert!(
+            matches!(result, Err(Nip104Error::InvalidInvite(_))),
+            "a revoked grant re-opened a session: {result:?}"
+        );
+        assert!(!alice.has_session(&owner));
+    }
+
+    /// A revocation must not be a life sentence: an owner that recovers a
+    /// device has to be able to re-authorize it, and only a grant issued
+    /// strictly after the cutoff should do that.
+    #[test]
+    fn an_owner_can_reauthorize_a_device_after_revoking_it() {
+        let mut alice = SessionManager::new(ident(0xd4));
+        let owner_key = ident(0xd5);
+        let owner = owner_key.public_key();
+        let mut bob = SessionManager::new(ident(0xd6));
+
+        let revocation =
+            super::super::OwnerRevocation::issue(&owner_key, bob.our_pubkey(), NOW).unwrap();
+        alice.apply_revocation(revocation.event()).unwrap();
+        assert_eq!(alice.revocation_cutoff(&owner, bob.our_pubkey()), Some(NOW));
+
+        let stale = OwnerAttestation::issue(&owner_key, bob.our_pubkey(), NOW - 60).unwrap();
+        assert!(alice.is_revoked(&stale));
+
+        let fresh = OwnerAttestation::issue(&owner_key, bob.our_pubkey(), NOW + 60).unwrap();
+        assert!(!alice.is_revoked(&fresh));
+
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let response = bob.accept_invite(&invite, Some(&owner), NOW).unwrap();
+        alice
+            .receive_invite_response_with_owner(&invite, &response, fresh.event())
+            .expect("a grant issued after the cutoff must be honoured");
+        assert!(alice.has_session(&owner));
+    }
+
+    /// A compromised device holds a valid grant and its own signing key. It
+    /// must not be able to cancel its own revocation, nor revoke a sibling.
+    #[test]
+    fn a_device_cannot_revoke_for_its_owner() {
+        let mut alice = SessionManager::new(ident(0xd7));
+        let owner_key = ident(0xd8);
+        let owner = owner_key.public_key();
+        let attacker = ident(0xd9);
+        let sibling = ident(0xda).public_key();
+
+        // The attacker signs a revocation of its sibling with its own key.
+        let forged = super::super::OwnerRevocation::issue(&attacker, &sibling, NOW).unwrap();
+        // It verifies as a statement by the attacker about the sibling, so it
+        // is applied - but under the attacker's own key, not the owner's.
+        alice.apply_revocation(forged.event()).unwrap();
+
+        assert_eq!(
+            alice.revocation_cutoff(&owner, &sibling),
+            None,
+            "a device revoked a sibling on its owner's behalf"
+        );
+
+        let sibling_grant = OwnerAttestation::issue(&owner_key, &sibling, NOW - 60).unwrap();
+        assert!(
+            !alice.is_revoked(&sibling_grant),
+            "a forged revocation killed a real grant"
+        );
+    }
+
+    /// A revocation the manager forgets across a restart is a revocation a
+    /// stale grant outlives. It must survive the snapshot, and restoring a
+    /// snapshot taken *before* the revocation must not resurrect the session.
+    #[test]
+    fn a_revocation_survives_a_snapshot_round_trip() {
+        let mut alice = SessionManager::new(ident(0xdb));
+        let owner_key = ident(0xdc);
+        let owner = owner_key.public_key();
+        let mut bob = SessionManager::new(ident(0xdd));
+
+        let grant = OwnerAttestation::issue(&owner_key, bob.our_pubkey(), NOW).unwrap();
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let response = bob.accept_invite(&invite, Some(&owner), NOW).unwrap();
+        alice
+            .receive_invite_response_with_owner(&invite, &response, grant.event())
+            .unwrap();
+
+        // Snapshot taken while the session is live, i.e. before the revocation.
+        let before = alice.snapshot();
+        assert_eq!(before.revocation_count(), 0);
+
+        let revocation =
+            super::super::OwnerRevocation::issue(&owner_key, bob.our_pubkey(), NOW + 10).unwrap();
+        alice.apply_revocation(revocation.event()).unwrap();
+
+        let after = alice.snapshot();
+        assert_eq!(after.revocation_count(), 1);
+
+        // A fresh manager restored from the post-revocation snapshot still
+        // refuses the stale grant.
+        let mut restored = SessionManager::new(ident(0xdb));
+        restored.restore(after);
+        assert!(restored.is_revoked(&grant));
+        assert!(!restored.has_session(&owner));
+
+        // Restoring the *older* snapshot must not resurrect the revoked
+        // session, nor walk the cutoff back.
+        restored.restore(before);
+        assert!(
+            !restored.has_session(&owner),
+            "an older snapshot resurrected a revoked session"
+        );
+        assert_eq!(
+            restored.revocation_cutoff(&owner, bob.our_pubkey()),
+            Some(NOW + 10)
+        );
+    }
+
+    /// A replayed older revocation must not walk the cutoff back and re-admit
+    /// grants a newer one already killed.
+    #[test]
+    fn a_replayed_older_revocation_does_not_walk_the_cutoff_back() {
+        let mut alice = SessionManager::new(ident(0xde));
+        let owner_key = ident(0xdf);
+        let owner = owner_key.public_key();
+        let device = ident(0xe0).public_key();
+
+        let old = super::super::OwnerRevocation::issue(&owner_key, &device, NOW).unwrap();
+        let new =
+            super::super::OwnerRevocation::issue(&owner_key, &device, NOW + 3600).unwrap();
+
+        alice.apply_revocation(new.event()).unwrap();
+        alice.apply_revocation(old.event()).unwrap();
+
+        assert_eq!(
+            alice.revocation_cutoff(&owner, &device),
+            Some(NOW + 3600),
+            "a replayed older revocation moved the cutoff back"
+        );
+
+        let between = OwnerAttestation::issue(&owner_key, &device, NOW + 60).unwrap();
+        assert!(
+            alice.is_revoked(&between),
+            "a grant the newer revocation killed was re-admitted"
+        );
+    }
+
+    /// The owner-side helper signs under our own identity and applies locally,
+    /// so the caller has one event to publish and no second step to forget.
+    #[test]
+    fn revoking_our_own_device_yields_a_publishable_event() {
+        let mut owner = SessionManager::new(ident(0xe1));
+        let device = ident(0xe2).public_key();
+
+        let event = owner.revoke_own_device(&device, NOW).unwrap();
+
+        let parsed = super::super::OwnerRevocation::from_event(&event).unwrap();
+        assert_eq!(parsed.owner(), owner.our_pubkey());
+        assert_eq!(parsed.device(), device);
+        assert_eq!(
+            owner.revocation_cutoff(owner.our_pubkey(), &device),
+            Some(NOW)
+        );
+
+        // A peer applying the published event reaches the same conclusion.
+        let mut peer = SessionManager::new(ident(0xe3));
+        peer.apply_revocation(&event).unwrap();
+        assert_eq!(peer.revocation_cutoff(parsed.owner(), &device), Some(NOW));
     }
 
     /// A grant is bound to one device: presenting a valid grant issued for a

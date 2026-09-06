@@ -30,6 +30,7 @@ mod invite_url;
 mod manager;
 mod manager_snapshot;
 mod owner;
+mod owner_revocation;
 mod sender_key;
 
 pub use group::*;
@@ -38,6 +39,7 @@ pub use invite_url::*;
 pub use manager::*;
 pub use manager_snapshot::*;
 pub use owner::*;
+pub use owner_revocation::*;
 pub use sender_key::*;
 
 use crate::Nip44;

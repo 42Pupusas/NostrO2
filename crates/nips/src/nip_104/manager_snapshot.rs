@@ -29,6 +29,13 @@ pub struct ManagerSnapshot {
     /// Restored alongside the sessions: without it a replayed response resets a
     /// restored ratchet, which is the whole reason the set is tracked.
     pub consumed_responses: Vec<nostro2::NostrEventId>,
+    /// Revocation cutoffs, as `((owner, device), revoked_at)`.
+    ///
+    /// Carried for the same reason as the consumed responses: a revocation the
+    /// manager forgets across a restart is a revocation a stale grant outlives,
+    /// because the restored manager would accept that grant on the next
+    /// handshake.
+    pub revocations: Vec<(SessionSlot, i64)>,
 }
 
 impl ManagerSnapshot {
@@ -44,9 +51,18 @@ impl ManagerSnapshot {
         self.consumed_responses.len()
     }
 
-    /// Whether the snapshot holds no sessions and no handshake history.
+    /// Number of revocation cutoffs carried.
+    #[must_use]
+    pub const fn revocation_count(&self) -> usize {
+        self.revocations.len()
+    }
+
+    /// Whether the snapshot holds no sessions, handshake history, or
+    /// revocations.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.sessions.is_empty() && self.consumed_responses.is_empty()
+        self.sessions.is_empty()
+            && self.consumed_responses.is_empty()
+            && self.revocations.is_empty()
     }
 }
