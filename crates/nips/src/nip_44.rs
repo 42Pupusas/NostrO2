@@ -136,6 +136,16 @@ pub struct MessageKeys {
     hmac_key: zeroize::Zeroizing<[u8; 32]>,
 }
 
+#[cfg(test)]
+impl MessageKeys {
+    /// The three derived subkeys, for checking against the official
+    /// `get_message_keys` vectors. Test-only: the fields stay private so no
+    /// production caller can lift key material out of the wrapper.
+    pub(crate) fn parts(&self) -> (&[u8; 32], &[u8; 12], &[u8; 32]) {
+        (&self.chacha_key, &self.chacha_nonce, &self.hmac_key)
+    }
+}
+
 pub trait Nip44: nostro2::NostrKeypair {
     /// Computes the shared secret used for encryption and decryption.
     ///
@@ -664,77 +674,19 @@ mod tests {
         assert!(result.is_err());
     }
 
-    // ── Official NIP-44 v2 test vectors (paulmillr/nip44) ──────────────
+    // The official NIP-44 v2 vectors live in `crate::nip_44_vectors`, driven
+    // from the specification's own vendored `nip44.vectors.json` rather than
+    // transcribed here. Three cases used to be hand-copied into this file;
+    // they are a strict subset of that file and were removed, so the vectors
+    // have exactly one source that can be diffed against upstream.
 
-    /// `valid.get_conversation_key`: sec1 = …01, sec2 = …02.
+    /// `calc_padded_len` outside the official table: 1 byte, and the two
+    /// boundaries either side of the 65535-byte plaintext ceiling. The vendored
+    /// vectors start at 16 and stop at 65536, so these are ours to keep.
     #[test]
-    fn vector_conversation_key() {
-        let sec1 = "0000000000000000000000000000000000000000000000000000000000000001";
-        let sec2 = "0000000000000000000000000000000000000000000000000000000000000002";
-        let a = Tester::from_hex(sec1).unwrap();
-        let b = Tester::from_hex(sec2).unwrap();
-
-        let shared = a.shared_secret(&b.public_key()).unwrap();
-        let conv = Tester::conversation_key_v2(shared).unwrap();
-        let hex = nostro2_traits::hex::Hexable::to_hex(conv.as_slice());
-        assert_eq!(
-            hex,
-            "c41c775356fd92eadc63ff5a0dc1da211b268cbea22316767095b2871ea1412d"
-        );
-    }
-
-    /// `valid.encrypt_decrypt`: fixed `conversation_key` + nonce + "a" → payload.
-    #[test]
-    fn vector_known_answer_payload() {
-        use nostro2_traits::hex::FromHex as _;
-        let conv: [u8; 32] = "c41c775356fd92eadc63ff5a0dc1da211b268cbea22316767095b2871ea1412d"
-            .decode_hex()
-            .unwrap()
-            .try_into()
-            .unwrap();
-        let nonce: [u8; 32] = "0000000000000000000000000000000000000000000000000000000000000001"
-            .decode_hex()
-            .unwrap()
-            .try_into()
-            .unwrap();
-        let payload = Tester::encrypt_v2(&conv, &nonce, b"a").unwrap();
-        assert_eq!(
-            payload,
-            "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABee0G5VSK0/9YypIObAtDKfYEAjD35uVkHyB0F4DwrcNaCXlCWZKaArsGrY6M9wnuTMxWfp1RTN9Xga8no+kF5Vsb"
-        );
-    }
-
-    /// `valid.calc_padded_len` spot checks.
-    #[test]
-    fn vector_calc_padded_len() {
-        let cases = [
-            (1_usize, 32_usize),
-            (32, 32),
-            (33, 64),
-            (37, 64),
-            (45, 64),
-            (49, 64),
-            (64, 64),
-            (65, 96),
-            (100, 128),
-            (111, 128),
-            (200, 224),
-            (250, 256),
-            (320, 320),
-            (361, 384),
-            (512, 512),
-            (1000, 1024),
-            (1024, 1024),
-            (1025, 1280),
-            (65535, 65536),
-        ];
-        for (unpadded, expected) in cases {
-            assert_eq!(
-                Tester::calc_padded_len(unpadded),
-                expected,
-                "calc_padded_len({unpadded})"
-            );
-        }
+    fn padding_at_the_bounds_the_official_table_omits() {
+        assert_eq!(Tester::calc_padded_len(1), 32);
+        assert_eq!(Tester::calc_padded_len(65535), 65536);
     }
 
     /// Tampering with the ciphertext must be caught by the MAC.

@@ -12,6 +12,8 @@ mod nip_104;
 mod nip_17;
 mod nip_44;
 mod nip_44_payload;
+#[cfg(test)]
+mod nip_44_vectors;
 mod nip_46;
 mod nip_59;
 
