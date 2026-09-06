@@ -390,7 +390,29 @@ impl<K: NostrKeypair> GroupManager<K> {
             }
         }
         let chain_key = K::decode_hex_32(&dist.chain_key)?;
-        let state = SenderKeyState::new(dist.key_id, &chain_key, dist.iteration);
+        // A refresh of the chain we already hold (same key_id, at or ahead of
+        // our position) re-seeds it. Minting a fresh state there would discard
+        // the skipped keys banked for messages that are still in flight, and
+        // those messages could then never be decrypted. Keys below the new
+        // iteration are the ones the re-seeded chain can no longer re-derive,
+        // so they are exactly what must be carried across; a rotation to a new
+        // key_id shares no keys with the old chain and starts clean.
+        let carried: std::collections::BTreeMap<u32, String> = self
+            .groups
+            .get(&dist.group_id)
+            .and_then(|g| g.receiving.get(&dist.sender_event_pubkey))
+            .filter(|current| current.key_id() == dist.key_id)
+            .map(|current| {
+                current
+                    .skipped_keys()
+                    .iter()
+                    .filter(|(index, _)| **index < dist.iteration)
+                    .map(|(index, key)| (*index, key.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let state =
+            SenderKeyState::from_parts(dist.key_id, chain_key.to_hex(), dist.iteration, carried);
         self.sender_to_group
             .insert(dist.sender_event_pubkey.clone(), dist.group_id.clone());
         self.groups
@@ -1063,6 +1085,67 @@ mod tests {
         assert_eq!(b.plaintext, b"gm group");
         assert_eq!(c.plaintext, b"gm group");
         assert_eq!(b.group_id, "g1");
+    }
+
+    /// A refresh of the chain we already hold must not throw away the skipped
+    /// keys banked for messages still in flight. Re-seeding the same `key_id`
+    /// with a fresh state would leave a legitimate out-of-order message
+    /// permanently undecryptable.
+    #[test]
+    fn a_distribution_refresh_keeps_skipped_keys_reachable() {
+        let mut alice = mgr("alice");
+        let mut bob = mgr("bob");
+
+        let dist = alice.rotate_sending_chain("g", 1, 1000).unwrap();
+        bob.apply_distribution(&dist).unwrap();
+
+        // Alice sends two; the first is delayed in the network.
+        let delayed = alice.encrypt_to_event("g", b"first", 1001).unwrap();
+        let arrived = alice.encrypt_to_event("g", b"second", 1002).unwrap();
+
+        // Bob sees the second, banking a skipped key for the first.
+        assert_eq!(
+            bob.decrypt_event(&arrived).unwrap().unwrap().plaintext,
+            b"second"
+        );
+        assert_eq!(bob.known_senders("g").len(), 1);
+
+        // A late joiner asks Alice for the chain, and Bob is handed the same
+        // refreshed copy — same key_id, now further along.
+        let refreshed = alice.current_distribution("g", 1003).unwrap();
+        assert_eq!(refreshed.key_id, dist.key_id);
+        bob.apply_distribution(&refreshed).unwrap();
+
+        // The delayed message finally lands. Its key was banked before the
+        // refresh and the re-seeded chain can no longer derive it.
+        assert_eq!(
+            bob.decrypt_event(&delayed).unwrap().unwrap().plaintext,
+            b"first",
+            "the refresh discarded a skipped key still needed in flight"
+        );
+    }
+
+    /// A rotation to a new `key_id` shares no material with the old chain, so
+    /// its skipped keys are meaningless under it and must not be carried.
+    #[test]
+    fn a_rotation_to_a_new_key_id_does_not_carry_stale_skipped_keys() {
+        let mut alice = mgr("alice");
+        let mut bob = mgr("bob");
+
+        let first = alice.rotate_sending_chain("g", 1, 1000).unwrap();
+        bob.apply_distribution(&first).unwrap();
+        let _skipped = alice.encrypt_to_event("g", b"one", 1001).unwrap();
+        let second_msg = alice.encrypt_to_event("g", b"two", 1002).unwrap();
+        bob.decrypt_event(&second_msg).unwrap().unwrap();
+
+        // Same sender-event key, brand new chain under a newer key_id.
+        let mut rotated = alice.current_distribution("g", 1003).unwrap();
+        rotated.key_id = 2;
+        rotated.iteration = 0;
+        bob.apply_distribution(&rotated).unwrap();
+
+        let senders = bob.known_senders("g");
+        assert_eq!(senders.len(), 1);
     }
 
     #[test]
