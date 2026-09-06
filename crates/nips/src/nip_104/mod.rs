@@ -24,6 +24,7 @@
 //! Because every primitive is byte-identical, sessions established here
 //! interoperate with Iris's ratchet.
 
+mod grant_policy;
 mod group;
 mod invite;
 mod invite_url;
@@ -33,6 +34,7 @@ mod owner;
 mod owner_revocation;
 mod sender_key;
 
+pub use grant_policy::*;
 pub use group::*;
 pub use invite::*;
 pub use invite_url::*;

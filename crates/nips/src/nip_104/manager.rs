@@ -32,7 +32,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Invite, MESSAGE_EVENT_KIND, Nip104Error, OwnerAttestation, Session};
+use super::{GrantPolicy, Invite, MESSAGE_EVENT_KIND, Nip104Error, OwnerAttestation, Session};
 use nostro2_traits::NostrKeypair;
 
 type Result<T> = std::result::Result<T, Nip104Error>;
@@ -128,6 +128,11 @@ pub struct SessionManager<K: NostrKeypair> {
     /// on the next handshake. Remembering the cutoff is what makes revocation
     /// stick.
     revocations: BTreeMap<SessionKey, i64>,
+    /// What this consumer will accept in an owner grant.
+    ///
+    /// Held here rather than passed per call so the rules cannot drift between
+    /// two handshake sites, and so tightening them is one assignment.
+    grant_policy: GrantPolicy,
 }
 
 /// The identity keypair is never rendered: a manager is exactly the kind of
@@ -141,6 +146,7 @@ impl<K: NostrKeypair> std::fmt::Debug for SessionManager<K> {
             .field("sender_index", &self.sender_index)
             .field("consumed_responses", &self.consumed_responses.len())
             .field("revocations", &self.revocations)
+            .field("grant_policy", &self.grant_policy)
             .finish()
     }
 }
@@ -158,7 +164,23 @@ impl<K: NostrKeypair> SessionManager<K> {
             sender_index: BTreeMap::new(),
             consumed_responses: BTreeSet::new(),
             revocations: BTreeMap::new(),
+            grant_policy: GrantPolicy::default(),
         }
+    }
+
+    /// Replace the rules applied to owner grants before they are honoured.
+    ///
+    /// A new manager starts at [`GrantPolicy::default`], which requires a
+    /// bounded grant. Pass [`GrantPolicy::permissive`] to accept any validly
+    /// signed grant, as this manager did before the policy existed.
+    pub const fn set_grant_policy(&mut self, policy: GrantPolicy) {
+        self.grant_policy = policy;
+    }
+
+    /// The rules currently applied to owner grants.
+    #[must_use]
+    pub const fn grant_policy(&self) -> GrantPolicy {
+        self.grant_policy
     }
 
     /// Our identity public key (x-only hex).
@@ -510,14 +532,18 @@ impl<K: NostrKeypair> SessionManager<K> {
     /// rejected outright rather than quietly downgraded — a caller that asked
     /// for owner grouping should hear that it did not happen.
     ///
-    /// **Expiry is not checked**: an attestation carrying an expiration is
-    /// accepted here even after it lapses, because this call has no clock.
-    /// Prefer [`receive_invite_response_with_owner_at`](Self::receive_invite_response_with_owner_at).
+    /// The manager's [`GrantPolicy`] still applies: an unbounded grant, or one
+    /// running longer than the policy honours, is refused here even without a
+    /// clock, because both are properties of the signed event rather than of
+    /// the current time. Only *has it lapsed yet* is skipped, so prefer
+    /// [`receive_invite_response_with_owner_at`](Self::receive_invite_response_with_owner_at)
+    /// wherever the time is known.
     ///
     /// # Errors
     /// Propagates [`Invite::receive`] failures, and returns
-    /// [`Nip104Error::InvalidInvite`] if the response claims no owner or the
-    /// attestation does not bind that owner to the authenticated device.
+    /// [`Nip104Error::InvalidInvite`] if the response claims no owner, the
+    /// attestation does not bind that owner to the authenticated device, the
+    /// grant was revoked, or it fails this manager's [`GrantPolicy`].
     pub fn receive_invite_response_with_owner(
         &mut self,
         invite: &Invite,
@@ -537,7 +563,7 @@ impl<K: NostrKeypair> SessionManager<K> {
     ///
     /// # Errors
     /// As [`receive_invite_response_with_owner`](Self::receive_invite_response_with_owner),
-    /// plus [`Nip104Error::InvalidInvite`] if the grant has expired.
+    /// plus [`Nip104Error::InvalidInvite`] if the grant has already lapsed.
     pub fn receive_invite_response_with_owner_at(
         &mut self,
         invite: &Invite,
@@ -576,6 +602,14 @@ impl<K: NostrKeypair> SessionManager<K> {
                 OwnerAttestation::verify(attestation, &claimed_owner, &recovered.invitee_identity)?
             }
         };
+        // A signature proves the owner said it, not that we accept the terms.
+        // Every knob on a grant is set by the party it benefits, so an owner
+        // may issue itself an unbounded one; whether that is good enough is
+        // this consumer's call, not the issuer's.
+        match now {
+            Some(now) => self.grant_policy.check(&grant, now)?,
+            None => self.grant_policy.check_without_clock(&grant)?,
+        }
         // A valid signature is not enough: the device may hold a grant the
         // owner has since withdrawn. Without this the transport would be
         // decorative, since the revoked device could simply hand its old grant
@@ -681,6 +715,16 @@ mod tests {
 
     const NOW: i64 = 1_700_000_000;
 
+    /// A week — comfortably inside [`super::DEFAULT_MAX_LIFETIME`], so these
+    /// tests exercise the strict default rather than working around it.
+    const GRANT_TTL: i64 = 7 * 24 * 60 * 60;
+
+    /// A grant of the shape the default policy expects: bounded, and short.
+    fn grant(owner: &K, device: &str, created_at: i64) -> OwnerAttestation {
+        OwnerAttestation::issue_until(owner, device, created_at, Some(created_at + GRANT_TTL))
+            .unwrap()
+    }
+
     /// Two managers bootstrap via an invite, then chat *through the manager* —
     /// routing and fan-out both exercised end to end.
     #[test]
@@ -733,8 +777,8 @@ mod tests {
         let mut bob_dev2 = SessionManager::new(dev2_identity);
 
         // The owner vouches for each device it actually runs.
-        let grant1 = OwnerAttestation::issue(&bob_owner_key, &dev1_pubkey, NOW).unwrap();
-        let grant2 = OwnerAttestation::issue(&bob_owner_key, &dev2_pubkey, NOW).unwrap();
+        let grant1 = grant(&bob_owner_key, &dev1_pubkey, NOW);
+        let grant2 = grant(&bob_owner_key, &dev2_pubkey, NOW);
 
         // One public invite; both devices accept it, each claiming the owner.
         let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
@@ -941,8 +985,7 @@ mod tests {
             let mut device = SessionManager::new(ident(seed));
             let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
             let response = device.accept_invite(&invite, Some(&owner), NOW).unwrap();
-            let grant =
-                OwnerAttestation::issue(&owner_key, device.our_pubkey(), NOW).unwrap();
+            let grant = grant(&owner_key, device.our_pubkey(), NOW);
             alice
                 .receive_invite_response_with_owner(&invite, &response, grant.event())
                 .unwrap();
@@ -1086,7 +1129,7 @@ mod tests {
         // A device the owner really runs, with a signed grant.
         let honest_identity = ident(0x93);
         let honest_pubkey = honest_identity.public_key();
-        let grant = OwnerAttestation::issue(&owner_key, &honest_pubkey, NOW).unwrap();
+        let grant = grant(&owner_key, &honest_pubkey, NOW);
         let mut honest = SessionManager::new(honest_identity);
 
         // An attacker claiming the same owner, with no grant at all.
@@ -1143,7 +1186,7 @@ mod tests {
         let owner = owner_key.public_key();
         let mut bob = SessionManager::new(ident(0xd3));
 
-        let grant = OwnerAttestation::issue(&owner_key, bob.our_pubkey(), NOW).unwrap();
+        let grant = grant(&owner_key, bob.our_pubkey(), NOW);
 
         let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
         let response = bob.accept_invite(&invite, Some(&owner), NOW).unwrap();
@@ -1190,10 +1233,10 @@ mod tests {
         alice.apply_revocation(revocation.event()).unwrap();
         assert_eq!(alice.revocation_cutoff(&owner, bob.our_pubkey()), Some(NOW));
 
-        let stale = OwnerAttestation::issue(&owner_key, bob.our_pubkey(), NOW - 60).unwrap();
+        let stale = grant(&owner_key, bob.our_pubkey(), NOW - 60);
         assert!(alice.is_revoked(&stale));
 
-        let fresh = OwnerAttestation::issue(&owner_key, bob.our_pubkey(), NOW + 60).unwrap();
+        let fresh = grant(&owner_key, bob.our_pubkey(), NOW + 60);
         assert!(!alice.is_revoked(&fresh));
 
         let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
@@ -1226,7 +1269,7 @@ mod tests {
             "a device revoked a sibling on its owner's behalf"
         );
 
-        let sibling_grant = OwnerAttestation::issue(&owner_key, &sibling, NOW - 60).unwrap();
+        let sibling_grant = grant(&owner_key, &sibling, NOW - 60);
         assert!(
             !alice.is_revoked(&sibling_grant),
             "a forged revocation killed a real grant"
@@ -1243,7 +1286,7 @@ mod tests {
         let owner = owner_key.public_key();
         let mut bob = SessionManager::new(ident(0xdd));
 
-        let grant = OwnerAttestation::issue(&owner_key, bob.our_pubkey(), NOW).unwrap();
+        let grant = grant(&owner_key, bob.our_pubkey(), NOW);
         let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
         let response = bob.accept_invite(&invite, Some(&owner), NOW).unwrap();
         alice
@@ -1303,7 +1346,7 @@ mod tests {
             "a replayed older revocation moved the cutoff back"
         );
 
-        let between = OwnerAttestation::issue(&owner_key, &device, NOW + 60).unwrap();
+        let between = grant(&owner_key, &device, NOW + 60);
         assert!(
             alice.is_revoked(&between),
             "a grant the newer revocation killed was re-admitted"
@@ -1333,6 +1376,160 @@ mod tests {
         assert_eq!(peer.revocation_cutoff(parsed.owner(), &device), Some(NOW));
     }
 
+    /// The policy has to be wired into the handshake, not merely stored. A
+    /// fresh manager refuses an unbounded grant without being configured to.
+    #[test]
+    fn a_new_manager_refuses_an_unbounded_grant_by_default() {
+        let mut alice = SessionManager::new(ident(0xf1));
+        let owner_key = ident(0xf2);
+        let owner = owner_key.public_key();
+        let mut bob = SessionManager::new(ident(0xf3));
+
+        assert!(alice.grant_policy().requires_expiry());
+
+        let forever = OwnerAttestation::issue(&owner_key, bob.our_pubkey(), NOW).unwrap();
+        assert_eq!(forever.expires_at(), None);
+
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let response = bob.accept_invite(&invite, Some(&owner), NOW).unwrap();
+        let result =
+            alice.receive_invite_response_with_owner(&invite, &response, forever.event());
+
+        assert!(
+            matches!(result, Err(Nip104Error::InvalidInvite(_))),
+            "an unbounded grant opened a session under the default policy: {result:?}"
+        );
+        assert!(!alice.has_session(&owner));
+    }
+
+    /// Loosening the policy is a decision the caller states out loud, and it
+    /// takes effect on the same manager that refused the grant a moment ago.
+    #[test]
+    fn the_permissive_policy_restores_the_old_behaviour() {
+        let mut alice = SessionManager::new(ident(0xf4));
+        let owner_key = ident(0xf5);
+        let owner = owner_key.public_key();
+        let mut bob = SessionManager::new(ident(0xf6));
+
+        let forever = OwnerAttestation::issue(&owner_key, bob.our_pubkey(), NOW).unwrap();
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let response = bob.accept_invite(&invite, Some(&owner), NOW).unwrap();
+
+        alice.set_grant_policy(GrantPolicy::permissive());
+        assert!(!alice.grant_policy().requires_expiry());
+
+        alice
+            .receive_invite_response_with_owner(&invite, &response, forever.event())
+            .expect("the permissive policy accepts what the default refused");
+        assert!(alice.has_session(&owner));
+    }
+
+    /// The clockless entry point cannot ask whether a grant has lapsed, but it
+    /// can still ask whether the grant was bounded at all - and that is the
+    /// question that decides whether a lost device stays authorized forever.
+    #[test]
+    fn the_clockless_path_still_refuses_an_unbounded_grant() {
+        let mut alice = SessionManager::new(ident(0xf7));
+        let owner_key = ident(0xf8);
+        let owner = owner_key.public_key();
+        let mut bob = SessionManager::new(ident(0xf9));
+
+        let forever = OwnerAttestation::issue(&owner_key, bob.our_pubkey(), NOW).unwrap();
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let response = bob.accept_invite(&invite, Some(&owner), NOW).unwrap();
+
+        // No clock is supplied, and it is still refused.
+        assert!(
+            alice
+                .receive_invite_response_with_owner(&invite, &response, forever.event())
+                .is_err()
+        );
+
+        // A bounded grant passes the same clockless path.
+        let invite2 = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let mut bob2 = SessionManager::new(ident(0xf9));
+        let response2 = bob2.accept_invite(&invite2, Some(&owner), NOW).unwrap();
+        let bounded = grant(&owner_key, bob2.our_pubkey(), NOW);
+        alice
+            .receive_invite_response_with_owner(&invite2, &response2, bounded.event())
+            .unwrap();
+        assert!(alice.has_session(&owner));
+    }
+
+    /// A grant may not exceed the lifetime the consumer honours, even though
+    /// it is signed, unexpired, and names a real device. "Has an expiry" is
+    /// satisfied by any date at all, so the bound is on the span.
+    #[test]
+    fn a_grant_longer_than_the_policy_allows_is_refused() {
+        let mut alice = SessionManager::new(ident(0xfa));
+        let owner_key = ident(0xfb);
+        let owner = owner_key.public_key();
+        let mut bob = SessionManager::new(ident(0xfc));
+
+        let decade = OwnerAttestation::issue_until(
+            &owner_key,
+            bob.our_pubkey(),
+            NOW,
+            Some(NOW + 10 * 365 * 24 * 60 * 60),
+        )
+        .unwrap();
+        assert!(!decade.is_expired_at(NOW));
+
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let response = bob.accept_invite(&invite, Some(&owner), NOW).unwrap();
+        assert!(
+            alice
+                .receive_invite_response_with_owner_at(
+                    &invite,
+                    &response,
+                    decade.event(),
+                    NOW
+                )
+                .is_err(),
+            "a decade-long grant passed a thirty-day policy"
+        );
+
+        // Widening the bound admits the very same grant.
+        alice.set_grant_policy(
+            GrantPolicy::default().with_max_lifetime(Some(20 * 365 * 24 * 60 * 60)),
+        );
+        let invite2 = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let mut bob2 = SessionManager::new(ident(0xfc));
+        let response2 = bob2.accept_invite(&invite2, Some(&owner), NOW).unwrap();
+        alice
+            .receive_invite_response_with_owner_at(&invite2, &response2, decade.event(), NOW)
+            .unwrap();
+        assert!(alice.has_session(&owner));
+    }
+
+    /// A refused grant must not burn the handshake it arrived with. Otherwise
+    /// a stricter policy would turn a recoverable rejection into a response
+    /// the peer can never legitimately retry.
+    #[test]
+    fn a_policy_rejection_does_not_consume_the_handshake() {
+        let mut alice = SessionManager::new(ident(0xc1));
+        let owner_key = ident(0xc2);
+        let owner = owner_key.public_key();
+        let mut bob = SessionManager::new(ident(0xc3));
+
+        let forever = OwnerAttestation::issue(&owner_key, bob.our_pubkey(), NOW).unwrap();
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let response = bob.accept_invite(&invite, Some(&owner), NOW).unwrap();
+
+        assert!(
+            alice
+                .receive_invite_response_with_owner(&invite, &response, forever.event())
+                .is_err()
+        );
+
+        // The owner re-issues a compliant grant for the same handshake.
+        let bounded = grant(&owner_key, bob.our_pubkey(), NOW);
+        alice
+            .receive_invite_response_with_owner(&invite, &response, bounded.event())
+            .expect("a policy rejection must not burn the response id");
+        assert!(alice.has_session(&owner));
+    }
+
     /// A grant is bound to one device: presenting a valid grant issued for a
     /// *different* device must not launder the presenting device into the
     /// owner's set.
@@ -1344,7 +1541,7 @@ mod tests {
 
         // A real grant, but for a device that is not the responder.
         let other_device = ident(0xa3).public_key();
-        let grant = OwnerAttestation::issue(&owner_key, &other_device, NOW).unwrap();
+        let grant = grant(&owner_key, &other_device, NOW);
 
         let mut attacker = SessionManager::new(ident(0xa4));
         let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
@@ -1366,7 +1563,7 @@ mod tests {
 
         let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
         let response = bob.accept_invite(&invite, None, NOW).unwrap();
-        let grant = OwnerAttestation::issue(&owner_key, bob.our_pubkey(), NOW).unwrap();
+        let grant = grant(&owner_key, bob.our_pubkey(), NOW);
 
         let result =
             alice.receive_invite_response_with_owner(&invite, &response, grant.event());
@@ -1467,7 +1664,7 @@ mod tests {
         for seed in [0xd3_u8, 0xd4] {
             let identity = ident(seed);
             let pubkey = identity.public_key();
-            let grant = OwnerAttestation::issue(&owner_key, &pubkey, NOW).unwrap();
+            let grant = grant(&owner_key, &pubkey, NOW);
             let mut dev = SessionManager::new(identity);
             let resp = dev.accept_invite(&invite, Some(&owner), NOW).unwrap();
             alice
@@ -1557,7 +1754,7 @@ mod tests {
         for d in 0..DEVICES {
             let device_identity = ident(0x10 + d);
             let device_pubkey = device_identity.public_key();
-            let grant = OwnerAttestation::issue(&owner_key, &device_pubkey, NOW).unwrap();
+            let grant = grant(&owner_key, &device_pubkey, NOW);
             let mut dev = SessionManager::new(device_identity);
             let resp = dev.accept_invite(&invite, Some(&owner), NOW).unwrap();
             alice
