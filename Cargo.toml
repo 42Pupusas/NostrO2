@@ -59,7 +59,7 @@ webpki-roots = "1"
 # Misc
 chrono = "0.4"
 tracing-test = "0.2"
-lru = "0.12"
+lru = "0.18.2"
 ring = "^0.17.12"
 tokio-tungstenite-wasm = { version = "0.4.0", features = ["rustls-tls-webpki-roots"] }
 wasm-bindgen-futures = "0.4"

@@ -78,7 +78,6 @@ nostro2-signer = { workspace = true, default-features = false }
 nostro2-nips = { workspace = true, default-features = false }
 nostro2-traits.workspace = true
 divan.workspace = true
-lru.workspace = true
 # The reference tokio implementation, used as the comparison arm in the
 # pipeline benchmark. Never a real dependency: `cargo tree -i nostr-sdk`
 # on the library graph prints nothing.
