@@ -183,6 +183,17 @@ impl<K: NostrKeypair> SessionManager<K> {
         self.peers.values().map(|p| p.devices.len()).sum()
     }
 
+    /// Number of rows in the inbound routing index.
+    ///
+    /// Exposed so a caller can assert the index does not outlive the sessions
+    /// it points at: rows left behind by a removed session are never read
+    /// (routing re-checks the session exists) but they accumulate, and the
+    /// index is keyed by attacker-visible DH keys.
+    #[must_use]
+    pub fn routing_index_len(&self) -> usize {
+        self.sender_index.len()
+    }
+
     /// Install (or replace) a session for `(peer, device_id)` directly — for
     /// restoring persisted state or wiring an externally-bootstrapped session.
     pub fn install_session(&mut self, peer: &str, device_id: &str, session: Session<K>) {
@@ -245,6 +256,41 @@ impl<K: NostrKeypair> SessionManager<K> {
             self.install_session(&peer, &device, Session::from_state(state));
         }
         self.consumed_responses.extend(snapshot.consumed_responses);
+    }
+
+    /// Drop the session held for `(peer, device_id)`, reporting whether one
+    /// was there.
+    ///
+    /// The counterpart to [`install_session`](Self::install_session), and what
+    /// a caller reaches for when an owner revokes a device: without it a
+    /// compromised device keeps receiving that peer's fan-out for as long as
+    /// the manager lives. The routing index rows are dropped with it, so the
+    /// device's sender keys stop resolving immediately.
+    pub fn revoke_device(&mut self, peer: &str, device_id: &str) -> bool {
+        let slot = (peer.to_owned(), device_id.to_owned());
+        self.forget_in_index(&slot);
+        let Some(record) = self.peers.get_mut(peer) else {
+            return false;
+        };
+        let removed = record.devices.remove(device_id).is_some();
+        if record.devices.is_empty() {
+            self.peers.remove(peer);
+        }
+        removed
+    }
+
+    /// Drop every session held for `peer`, returning how many were dropped.
+    ///
+    /// For retiring a whole owner identity rather than one of its devices.
+    pub fn revoke_peer(&mut self, peer: &str) -> usize {
+        let Some(record) = self.peers.remove(peer) else {
+            return 0;
+        };
+        for device_id in record.devices.keys() {
+            let slot = (peer.to_owned(), device_id.clone());
+            self.sender_index.retain(|_, v| v != &slot);
+        }
+        record.devices.len()
     }
 
     /// Remove every `sender_index` row that currently points at `slot`.
@@ -351,6 +397,10 @@ impl<K: NostrKeypair> SessionManager<K> {
     /// rejected outright rather than quietly downgraded — a caller that asked
     /// for owner grouping should hear that it did not happen.
     ///
+    /// **Expiry is not checked**: an attestation carrying an expiration is
+    /// accepted here even after it lapses, because this call has no clock.
+    /// Prefer [`receive_invite_response_with_owner_at`](Self::receive_invite_response_with_owner_at).
+    ///
     /// # Errors
     /// Propagates [`Invite::receive`] failures, and returns
     /// [`Nip104Error::InvalidInvite`] if the response claims no owner or the
@@ -361,6 +411,39 @@ impl<K: NostrKeypair> SessionManager<K> {
         event: &nostro2::NostrNote,
         attestation: &nostro2::NostrNote,
     ) -> Result<String> {
+        self.receive_owner_response(invite, event, attestation, None)
+    }
+
+    /// **Inviter side.** As
+    /// [`receive_invite_response_with_owner`](Self::receive_invite_response_with_owner),
+    /// but also refuses an attestation that has expired by `now` (unix
+    /// seconds).
+    ///
+    /// This is the form to prefer: a device authorized indefinitely stays
+    /// authorized after it is lost, and only a bounded grant limits that.
+    ///
+    /// # Errors
+    /// As [`receive_invite_response_with_owner`](Self::receive_invite_response_with_owner),
+    /// plus [`Nip104Error::InvalidInvite`] if the grant has expired.
+    pub fn receive_invite_response_with_owner_at(
+        &mut self,
+        invite: &Invite,
+        event: &nostro2::NostrNote,
+        attestation: &nostro2::NostrNote,
+        now: i64,
+    ) -> Result<String> {
+        self.receive_owner_response(invite, event, attestation, Some(now))
+    }
+
+    /// Shared body of the two owner-grouping entry points. `now` is `None`
+    /// when the caller has no clock, which skips only the expiry check.
+    fn receive_owner_response(
+        &mut self,
+        invite: &Invite,
+        event: &nostro2::NostrNote,
+        attestation: &nostro2::NostrNote,
+        now: Option<i64>,
+    ) -> Result<String> {
         let response_id = Self::response_id(event)?;
         let (session, recovered) = invite.receive::<K>(event, &self.identity)?;
         let claimed_owner = recovered.owner_public_key.clone().ok_or_else(|| {
@@ -369,7 +452,17 @@ impl<K: NostrKeypair> SessionManager<K> {
         // Binds the grant's signer, the claimed owner, and the authenticated
         // device in one check; a grant for another device, or signed by anyone
         // but the claimed owner, fails here.
-        OwnerAttestation::verify(attestation, &claimed_owner, &recovered.invitee_identity)?;
+        match now {
+            Some(now) => OwnerAttestation::verify_at(
+                attestation,
+                &claimed_owner,
+                &recovered.invitee_identity,
+                now,
+            )?,
+            None => {
+                OwnerAttestation::verify(attestation, &claimed_owner, &recovered.invitee_identity)?
+            }
+        };
         self.claim_response(response_id)?;
         self.install_session(&claimed_owner, &recovered.invitee_identity, session);
         Ok(claimed_owner)
@@ -669,6 +762,133 @@ mod tests {
             matches!(err, Nip104Error::InvalidInvite(_)),
             "an older snapshot erased a newer consumed handshake, got {err:?}"
         );
+    }
+
+    /// Revoking a device must actually stop its traffic. Removing the session
+    /// without dropping its routing index rows would leave the device's sender
+    /// keys resolving to a slot that no longer exists.
+    #[test]
+    fn a_revoked_device_stops_being_routed() {
+        let mut alice = SessionManager::new(ident(0x81));
+        let mut bob = SessionManager::new(ident(0x82));
+
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let response = bob.accept_invite(&invite, None, NOW).unwrap();
+        alice.receive_invite_response(&invite, &response).unwrap();
+
+        let before = bob.send(alice.our_pubkey(), b"before", NOW).unwrap();
+        assert_eq!(alice.process_event(&before[0]).unwrap().plaintext, b"before");
+        assert_eq!(alice.session_count(), 1);
+
+        assert!(alice.routing_index_len() > 0);
+
+        let device = bob.our_pubkey().to_owned();
+        assert!(alice.revoke_device(bob.our_pubkey(), &device));
+        assert_eq!(alice.session_count(), 0);
+        assert!(!alice.has_session(bob.our_pubkey()));
+
+        // The index is emptied with the session. Routing re-checks that the
+        // session exists, so a leftover row would not misdeliver — but it
+        // would accumulate under a key the peer chooses.
+        assert_eq!(
+            alice.routing_index_len(),
+            0,
+            "revocation left routing rows pointing at a dropped session"
+        );
+
+        // Traffic from the revoked device no longer routes anywhere.
+        let after = bob.send(alice.our_pubkey(), b"after", NOW).unwrap();
+        assert!(
+            alice.process_event(&after[0]).is_none(),
+            "a revoked device was still routed"
+        );
+
+        // Revoking twice is not an error, it just reports nothing was there.
+        assert!(!alice.revoke_device(bob.our_pubkey(), &device));
+    }
+
+    /// Revoking a whole owner drops every device filed under it.
+    #[test]
+    fn revoking_a_peer_drops_all_of_its_devices() {
+        let mut alice = SessionManager::new(ident(0x83));
+        let owner_key = ident(0x84);
+        let owner = owner_key.public_key();
+
+        let mut devices = Vec::new();
+        for seed in [0x85_u8, 0x86, 0x87] {
+            let mut device = SessionManager::new(ident(seed));
+            let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+            let response = device.accept_invite(&invite, Some(&owner), NOW).unwrap();
+            let grant =
+                OwnerAttestation::issue(&owner_key, device.our_pubkey(), NOW).unwrap();
+            alice
+                .receive_invite_response_with_owner(&invite, &response, grant.event())
+                .unwrap();
+            devices.push(device);
+        }
+        assert_eq!(alice.session_count(), 3);
+
+        assert_eq!(alice.revoke_peer(&owner), 3);
+        assert_eq!(alice.session_count(), 0);
+        assert!(!alice.has_session(&owner));
+        assert_eq!(
+            alice.routing_index_len(),
+            0,
+            "revoking an owner left routing rows behind"
+        );
+
+        for device in &mut devices {
+            let event = device.send(alice.our_pubkey(), b"after", NOW).unwrap();
+            assert!(
+                alice.process_event(&event[0]).is_none(),
+                "a device of a revoked owner was still routed"
+            );
+        }
+
+        assert_eq!(alice.revoke_peer(&owner), 0);
+    }
+
+    /// An expired grant must not buy a device a session, and the expiry-aware
+    /// entry point is what enforces that.
+    #[test]
+    fn an_expired_grant_does_not_open_a_session() {
+        let mut alice = SessionManager::new(ident(0x88));
+        let mut bob = SessionManager::new(ident(0x89));
+        let owner_key = ident(0x8a);
+        let owner = owner_key.public_key();
+        let expiry = NOW + 3600;
+
+        let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
+        let response = bob.accept_invite(&invite, Some(&owner), NOW).unwrap();
+        let grant =
+            OwnerAttestation::issue_until(&owner_key, bob.our_pubkey(), NOW, Some(expiry))
+                .unwrap();
+
+        let err = alice
+            .receive_invite_response_with_owner_at(
+                &invite,
+                &response,
+                grant.event(),
+                expiry + 1,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, Nip104Error::InvalidInvite(_)),
+            "an expired grant opened a session, got {err:?}"
+        );
+        assert_eq!(alice.session_count(), 0);
+
+        // The same grant, inside its window, is accepted. The handshake was
+        // not consumed by the rejected attempt.
+        alice
+            .receive_invite_response_with_owner_at(
+                &invite,
+                &response,
+                grant.event(),
+                expiry - 1,
+            )
+            .unwrap();
+        assert_eq!(alice.session_count(), 1);
     }
 
     /// A manager owns the long-term identity key and every live ratchet, so
