@@ -402,8 +402,7 @@ impl PoolForwarder {
     /// function's job to judge it, and a note the verifier will drop anyway
     /// still must not collide with a well-formed one.
     fn dedup_key(id: &str) -> std::borrow::Cow<'_, str> {
-        nostro2::NostrEventId::normalize(id)
-            .unwrap_or(std::borrow::Cow::Borrowed(id))
+        nostro2::NostrEventId::normalize(id).unwrap_or(std::borrow::Cow::Borrowed(id))
     }
 
     /// Claim delivery of `event`, reporting whether another relay got there

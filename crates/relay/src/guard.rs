@@ -110,7 +110,9 @@ impl DriverGuard {
     /// Returns the thread's panic payload when it ended by panicking.
     pub fn join(mut self) -> std::thread::Result<()> {
         self.stop();
-        self.handle.take().map_or(Ok(()), std::thread::JoinHandle::join)
+        self.handle
+            .take()
+            .map_or(Ok(()), std::thread::JoinHandle::join)
     }
 }
 

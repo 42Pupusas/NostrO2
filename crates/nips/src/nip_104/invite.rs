@@ -58,10 +58,7 @@ pub const INVITE_RESPONSE_KIND: u32 = 1059;
 /// multi-device users, their owner/identity pubkey. camelCase to match
 /// the reference JSON byte-for-byte.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "bourne",
-    derive(json_bourne::FromJson, json_bourne::ToJson)
-)]
+#[cfg_attr(feature = "bourne", derive(json_bourne::FromJson, json_bourne::ToJson))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct AcceptPayload {
     #[cfg_attr(feature = "bourne", bourne(rename = "sessionKey"))]
@@ -70,7 +67,10 @@ struct AcceptPayload {
     #[cfg_attr(feature = "bourne", bourne(rename = "ownerPublicKey"))]
     #[cfg_attr(feature = "bourne", bourne(skip_if_none))]
     #[cfg_attr(feature = "serde", serde(rename = "ownerPublicKey"))]
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip_serializing_if = "Option::is_none", default)
+    )]
     owner_public_key: Option<String>,
 }
 
@@ -78,10 +78,7 @@ struct AcceptPayload {
 /// reference's `{ pubkey, content, created_at }` shape — `pubkey` is the
 /// invitee's identity key (which doubles as their device id).
 #[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "bourne",
-    derive(json_bourne::FromJson, json_bourne::ToJson)
-)]
+#[cfg_attr(feature = "bourne", derive(json_bourne::FromJson, json_bourne::ToJson))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct InnerEvent {
     pubkey: String,
@@ -717,9 +714,8 @@ mod tests {
 
         // A well-formed invite still parses, so the cases below fail for the
         // reason under test rather than because the shape is wrong.
-        let good = format!(
-            r#"{{"inviter":"{key}","ephemeralKey":"{key}","sharedSecret":"{key}"}}"#
-        );
+        let good =
+            format!(r#"{{"inviter":"{key}","ephemeralKey":"{key}","sharedSecret":"{key}"}}"#);
         assert!(Invite::from_url(&url(&good)).is_ok());
 
         // Not JSON, but every key name is present.

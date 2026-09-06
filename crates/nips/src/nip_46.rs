@@ -1,8 +1,5 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "bourne",
-    derive(json_bourne::FromJson, json_bourne::ToJson)
-)]
+#[cfg_attr(feature = "bourne", derive(json_bourne::FromJson, json_bourne::ToJson))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Nip46Method {
     #[cfg_attr(feature = "bourne", bourne(rename = "connect"))]
@@ -26,10 +23,7 @@ pub enum Nip46Method {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "bourne",
-    derive(json_bourne::FromJson, json_bourne::ToJson)
-)]
+#[cfg_attr(feature = "bourne", derive(json_bourne::FromJson, json_bourne::ToJson))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Nip46Request {
     id: String,
@@ -124,16 +118,16 @@ impl std::str::FromStr for Nip46Request {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "bourne",
-    derive(json_bourne::FromJson, json_bourne::ToJson)
-)]
+#[cfg_attr(feature = "bourne", derive(json_bourne::FromJson, json_bourne::ToJson))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Nip46Response {
     id: String,
     result: String,
     #[cfg_attr(feature = "bourne", bourne(skip_if_none))]
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip_serializing_if = "Option::is_none", default)
+    )]
     error: Option<String>,
 }
 
@@ -368,7 +362,11 @@ mod tests {
             SAMPLES,
             "request ids collided within {SAMPLES} draws"
         );
-        assert_eq!(Nip46Request::fresh_id().len(), 32, "expected 128 bits of hex");
+        assert_eq!(
+            Nip46Request::fresh_id().len(),
+            32,
+            "expected 128 bits of hex"
+        );
     }
 
     /// A zero timestamp is not a real one, and a signer correlating or

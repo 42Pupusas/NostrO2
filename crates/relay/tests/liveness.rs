@@ -581,14 +581,13 @@ fn many_reconnects_do_not_leak_threads() {
 #[test]
 fn a_silent_peer_is_detected_rather_than_waited_on_forever() {
     let server = ScriptedRelay::start(Script::Mute);
-    let config = nostro2_relay::DriverConfig::new(
-        nostro2_relay::RelayUrl::parse(&server.url()).unwrap(),
-    )
-    .with_reconnect(nostro2_relay::ReconnectConfig::disabled())
-    .with_heartbeat(nostro2_relay::HeartbeatConfig {
-        idle_timeout: std::time::Duration::from_millis(200),
-        reply_timeout: std::time::Duration::from_millis(200),
-    });
+    let config =
+        nostro2_relay::DriverConfig::new(nostro2_relay::RelayUrl::parse(&server.url()).unwrap())
+            .with_reconnect(nostro2_relay::ReconnectConfig::disabled())
+            .with_heartbeat(nostro2_relay::HeartbeatConfig {
+                idle_timeout: std::time::Duration::from_millis(200),
+                reply_timeout: std::time::Duration::from_millis(200),
+            });
     let mut relay = nostro2_relay::NostrRelay::with_driver_config(config).unwrap();
 
     Deadline::enforce(
@@ -609,16 +608,15 @@ fn a_silent_peer_is_detected_rather_than_waited_on_forever() {
 #[test]
 fn a_silent_peer_triggers_a_reconnect() {
     let server = ScriptedRelay::start(Script::Mute);
-    let config = nostro2_relay::DriverConfig::new(
-        nostro2_relay::RelayUrl::parse(&server.url()).unwrap(),
-    )
-    .with_reconnect(nostro2_relay::ReconnectConfig::fixed(
-        std::time::Duration::from_millis(20),
-    ))
-    .with_heartbeat(nostro2_relay::HeartbeatConfig {
-        idle_timeout: std::time::Duration::from_millis(100),
-        reply_timeout: std::time::Duration::from_millis(100),
-    });
+    let config =
+        nostro2_relay::DriverConfig::new(nostro2_relay::RelayUrl::parse(&server.url()).unwrap())
+            .with_reconnect(nostro2_relay::ReconnectConfig::fixed(
+                std::time::Duration::from_millis(20),
+            ))
+            .with_heartbeat(nostro2_relay::HeartbeatConfig {
+                idle_timeout: std::time::Duration::from_millis(100),
+                reply_timeout: std::time::Duration::from_millis(100),
+            });
     let relay = nostro2_relay::NostrRelay::with_driver_config(config).unwrap();
 
     std::thread::sleep(std::time::Duration::from_secs(2));
@@ -637,10 +635,9 @@ fn a_silent_peer_triggers_a_reconnect() {
 // waiting forever on a stream that can never produce another event.
 #[test]
 fn a_panicking_driver_releases_its_readers() {
-    let (tx, rx) = quetzalcoatl::spmc::RingBuffer::<u8>::new(
-        quetzalcoatl::capacity::Capacity::at_least(8),
-    )
-    .split();
+    let (tx, rx) =
+        quetzalcoatl::spmc::RingBuffer::<u8>::new(quetzalcoatl::capacity::Capacity::at_least(8))
+            .split();
 
     let worker = std::thread::spawn(move || {
         let _tx = tx;

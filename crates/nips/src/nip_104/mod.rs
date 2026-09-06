@@ -216,10 +216,7 @@ impl Drop for KeyPairBytes {
 /// message. Wire field names are camelCase to match the reference
 /// implementation's JSON exactly (this is the interop-critical type).
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "bourne",
-    derive(json_bourne::FromJson, json_bourne::ToJson)
-)]
+#[cfg_attr(feature = "bourne", derive(json_bourne::FromJson, json_bourne::ToJson))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Header {
     number: u32,
@@ -968,7 +965,6 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
         let json = kp.nip_44_decrypt(encrypted_header, sender)?;
         Ok(crate::json::NipJson::parse_str(&json)?)
     }
-
 }
 
 impl<K: NostrKeypair> Nip104Crypto for K {}
@@ -1006,7 +1002,10 @@ mod tests {
 
         let err = K::decrypt_with_message_key(&message_key, &relabelled).unwrap_err();
         assert!(
-            matches!(err, Nip104Error::Nip44(crate::Nip44Error::UnknownVersion(0x09))),
+            matches!(
+                err,
+                Nip104Error::Nip44(crate::Nip44Error::UnknownVersion(0x09))
+            ),
             "the ratchet accepted a non-v2 version byte, got {err:?}"
         );
     }
@@ -1510,8 +1509,7 @@ mod tests {
         let bob_pub = K::from_secret_bytes(&bob_secret).unwrap().pubkey_bytes();
         let shared = [0x33_u8; 32];
 
-        let mut alice =
-            Session::<K>::new_initiator(&bob_pub, &alice_secret, &shared).unwrap();
+        let mut alice = Session::<K>::new_initiator(&bob_pub, &alice_secret, &shared).unwrap();
         let mut bob = Session::<K>::new_responder(&alice_pub, &bob_secret, &shared).unwrap();
 
         // Drive real traffic so every secret-bearing field is populated:

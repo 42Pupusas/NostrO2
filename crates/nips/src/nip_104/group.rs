@@ -58,10 +58,7 @@ pub const GROUP_CHAT_MESSAGE_KIND: u32 = 14;
 /// redacts it, and callers must treat the serialized form as a secret that
 /// only travels inside an authenticated pairwise session.
 #[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "bourne",
-    derive(json_bourne::FromJson, json_bourne::ToJson)
-)]
+#[cfg_attr(feature = "bourne", derive(json_bourne::FromJson, json_bourne::ToJson))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SenderKeyDistribution {
     #[cfg_attr(feature = "bourne", bourne(rename = "groupId"))]
@@ -99,10 +96,7 @@ impl std::fmt::Debug for SenderKeyDistribution {
 /// locates the receiving chain; `key_id` + `message_number` index it.
 /// `ciphertext` is the base64 NIP-44 v2 payload from the chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "bourne",
-    derive(json_bourne::FromJson, json_bourne::ToJson)
-)]
+#[cfg_attr(feature = "bourne", derive(json_bourne::FromJson, json_bourne::ToJson))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct GroupSenderKeyMessage {
     pub group_id: String,
@@ -714,7 +708,9 @@ mod tests {
         let mut alice = mgr("alice");
         let mut bob = mgr("bob");
 
-        let dist = alice.rotate_sending_chain("group-1", 1, 1_700_000_000).unwrap();
+        let dist = alice
+            .rotate_sending_chain("group-1", 1, 1_700_000_000)
+            .unwrap();
         let chain_key = dist.chain_key.clone();
         bob.apply_distribution(&dist).unwrap();
 
@@ -743,11 +739,16 @@ mod tests {
     #[test]
     fn debug_never_renders_snapshot_secrets() {
         let mut alice = mgr("alice");
-        let dist = alice.rotate_sending_chain("group-2", 7, 1_700_000_000).unwrap();
+        let dist = alice
+            .rotate_sending_chain("group-2", 7, 1_700_000_000)
+            .unwrap();
         let snapshots = alice.snapshot();
 
         let rendered = format!("{snapshots:?}");
-        assert!(!rendered.contains(dist.chain_key.as_str()), "got {rendered}");
+        assert!(
+            !rendered.contains(dist.chain_key.as_str()),
+            "got {rendered}"
+        );
         assert!(rendered.contains("<redacted>"), "got {rendered}");
         assert!(rendered.contains("group-2"));
     }

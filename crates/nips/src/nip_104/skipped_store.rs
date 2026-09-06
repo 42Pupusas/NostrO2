@@ -254,7 +254,11 @@ mod tests {
         assert_eq!(store.chain_count(), 1);
         assert_eq!(store.key_count(), MAX_SKIP);
         assert_eq!(store.take("alice", 0), None, "lowest index should be gone");
-        assert!(store.take("alice", u32::try_from(MAX_SKIP).unwrap() + 49).is_some());
+        assert!(
+            store
+                .take("alice", u32::try_from(MAX_SKIP).unwrap() + 49)
+                .is_some()
+        );
     }
 
     /// Restore applies the same bounds as a live store. Otherwise a snapshot

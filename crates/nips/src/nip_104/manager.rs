@@ -564,9 +564,7 @@ impl<K: NostrKeypair> SessionManager<K> {
     fn response_id(event: &nostro2::NostrNote) -> Result<nostro2::NostrEventId> {
         use nostro2::NostrEvent as _;
         event.event_id().ok_or_else(|| {
-            Nip104Error::InvalidInvite(
-                "invite response carries no usable event id".into(),
-            )
+            Nip104Error::InvalidInvite("invite response carries no usable event id".into())
         })
     }
 
@@ -659,13 +657,11 @@ impl<K: NostrKeypair> SessionManager<K> {
                 &recovered.invitee_identity,
                 now,
             )?,
-            None => {
-                OwnerAttestation::verify_without_expiry(
-                    attestation,
-                    &claimed_owner,
-                    &recovered.invitee_identity,
-                )?
-            }
+            None => OwnerAttestation::verify_without_expiry(
+                attestation,
+                &claimed_owner,
+                &recovered.invitee_identity,
+            )?,
         };
         // A signature proves the owner said it, not that we accept the terms.
         // Every knob on a grant is set by the party it benefits, so an owner
@@ -1082,7 +1078,10 @@ mod tests {
         alice.receive_invite_response(&invite, &response).unwrap();
 
         let before = bob.send(alice.our_pubkey(), b"before", NOW).unwrap();
-        assert_eq!(alice.process_event(&before[0]).unwrap().plaintext, b"before");
+        assert_eq!(
+            alice.process_event(&before[0]).unwrap().plaintext,
+            b"before"
+        );
         assert_eq!(alice.session_count(), 1);
 
         assert!(alice.routing_index_len() > 0);
@@ -1165,16 +1164,10 @@ mod tests {
         let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
         let response = bob.accept_invite(&invite, Some(&owner), NOW).unwrap();
         let grant =
-            OwnerAttestation::issue_until(&owner_key, bob.our_pubkey(), NOW, Some(expiry))
-                .unwrap();
+            OwnerAttestation::issue_until(&owner_key, bob.our_pubkey(), NOW, Some(expiry)).unwrap();
 
         let err = alice
-            .receive_invite_response_with_owner_at(
-                &invite,
-                &response,
-                grant.event(),
-                expiry + 1,
-            )
+            .receive_invite_response_with_owner_at(&invite, &response, grant.event(), expiry + 1)
             .unwrap_err();
         assert!(
             matches!(err, Nip104Error::InvalidInvite(_)),
@@ -1185,12 +1178,7 @@ mod tests {
         // The same grant, inside its window, is accepted. The handshake was
         // not consumed by the rejected attempt.
         alice
-            .receive_invite_response_with_owner_at(
-                &invite,
-                &response,
-                grant.event(),
-                expiry - 1,
-            )
+            .receive_invite_response_with_owner_at(&invite, &response, grant.event(), expiry - 1)
             .unwrap();
         assert_eq!(alice.session_count(), 1);
     }
@@ -1209,7 +1197,9 @@ mod tests {
         let response = bob.accept_invite(&invite, None, NOW).unwrap();
         alice.receive_invite_response(&invite, &response).unwrap();
 
-        let outbound = bob.send(alice.our_pubkey(), b"private message body", NOW).unwrap();
+        let outbound = bob
+            .send(alice.our_pubkey(), b"private message body", NOW)
+            .unwrap();
         let received = alice.process_event(&outbound[0]).expect("alice decrypts");
 
         let rendered = format!("{alice:?}{received:?}");
@@ -1246,8 +1236,7 @@ mod tests {
         let peer = alice.receive_invite_response(&invite, &response).unwrap();
 
         assert_ne!(
-            peer,
-            victim_owner,
+            peer, victim_owner,
             "an unauthenticated owner claim must not name the peer"
         );
         assert!(
@@ -1346,9 +1335,10 @@ mod tests {
         // The revoked device retries with the very same still-valid grant.
         let invite2 = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
         let mut bob_again = SessionManager::new(ident(0xd3));
-        let response2 = bob_again.accept_invite(&invite2, Some(&owner), NOW).unwrap();
-        let result =
-            alice.receive_invite_response_with_owner(&invite2, &response2, grant.event());
+        let response2 = bob_again
+            .accept_invite(&invite2, Some(&owner), NOW)
+            .unwrap();
+        let result = alice.receive_invite_response_with_owner(&invite2, &response2, grant.event());
 
         assert!(
             matches!(result, Err(Nip104Error::InvalidInvite(_))),
@@ -1473,8 +1463,7 @@ mod tests {
         let device = ident(0xe0).public_key();
 
         let old = super::super::OwnerRevocation::issue(&owner_key, &device, NOW).unwrap();
-        let new =
-            super::super::OwnerRevocation::issue(&owner_key, &device, NOW + 3600).unwrap();
+        let new = super::super::OwnerRevocation::issue(&owner_key, &device, NOW + 3600).unwrap();
 
         alice.apply_revocation(new.event()).unwrap();
         alice.apply_revocation(old.event()).unwrap();
@@ -1531,8 +1520,7 @@ mod tests {
 
         let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
         let response = bob.accept_invite(&invite, Some(&owner), NOW).unwrap();
-        let result =
-            alice.receive_invite_response_with_owner(&invite, &response, forever.event());
+        let result = alice.receive_invite_response_with_owner(&invite, &response, forever.event());
 
         assert!(
             matches!(result, Err(Nip104Error::InvalidInvite(_))),
@@ -1660,9 +1648,11 @@ mod tests {
             1
         );
 
-        assert!(alice
-            .send_at(&owner, b"too late", NOW + 101, NOW + 101)
-            .is_err());
+        assert!(
+            alice
+                .send_at(&owner, b"too late", NOW + 101, NOW + 101)
+                .is_err()
+        );
         assert!(!alice.has_session(&owner));
     }
 
@@ -1690,7 +1680,9 @@ mod tests {
         alice2.restore(snapshot);
         assert!(alice2.has_session(&owner));
 
-        let late = bob.send(alice.our_pubkey(), b"after restart", NOW + 101).unwrap();
+        let late = bob
+            .send(alice.our_pubkey(), b"after restart", NOW + 101)
+            .unwrap();
         assert!(alice2.process_event_at(&late[0], NOW + 101).is_none());
         assert!(!alice2.has_session(&owner));
     }
@@ -1706,13 +1698,9 @@ mod tests {
 
         let short = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
         let short_response = bob.accept_invite(&short, Some(&owner), NOW).unwrap();
-        let short_grant = OwnerAttestation::issue_until(
-            &owner_key,
-            bob.our_pubkey(),
-            NOW,
-            Some(NOW + 50),
-        )
-        .unwrap();
+        let short_grant =
+            OwnerAttestation::issue_until(&owner_key, bob.our_pubkey(), NOW, Some(NOW + 50))
+                .unwrap();
         alice
             .receive_invite_response_with_owner_at(
                 &short,
@@ -1724,13 +1712,9 @@ mod tests {
 
         let long = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
         let long_response = carol.accept_invite(&long, Some(&owner), NOW).unwrap();
-        let long_grant = OwnerAttestation::issue_until(
-            &owner_key,
-            carol.our_pubkey(),
-            NOW,
-            Some(NOW + 500),
-        )
-        .unwrap();
+        let long_grant =
+            OwnerAttestation::issue_until(&owner_key, carol.our_pubkey(), NOW, Some(NOW + 500))
+                .unwrap();
         alice
             .receive_invite_response_with_owner_at(&long, &long_response, long_grant.event(), NOW)
             .unwrap();
@@ -1739,7 +1723,9 @@ mod tests {
 
         // Both initiators open their send chains so alice can fan out later.
         let m1 = bob.send(alice.our_pubkey(), b"bob up", NOW + 5).unwrap();
-        let m2 = carol.send(alice.our_pubkey(), b"carol up", NOW + 5).unwrap();
+        let m2 = carol
+            .send(alice.our_pubkey(), b"carol up", NOW + 5)
+            .unwrap();
         assert!(alice.process_event(&m1[0]).is_some());
         assert!(alice.process_event(&m2[0]).is_some());
 
@@ -1778,12 +1764,7 @@ mod tests {
         let response = bob.accept_invite(&invite, Some(&owner), NOW).unwrap();
         assert!(
             alice
-                .receive_invite_response_with_owner_at(
-                    &invite,
-                    &response,
-                    decade.event(),
-                    NOW
-                )
+                .receive_invite_response_with_owner_at(&invite, &response, decade.event(), NOW)
                 .is_err(),
             "a decade-long grant passed a thirty-day policy"
         );
@@ -1846,8 +1827,7 @@ mod tests {
         let invite = Invite::create_new::<K>(alice.our_pubkey(), None).unwrap();
         let response = attacker.accept_invite(&invite, Some(&owner), NOW).unwrap();
 
-        let result =
-            alice.receive_invite_response_with_owner(&invite, &response, grant.event());
+        let result = alice.receive_invite_response_with_owner(&invite, &response, grant.event());
         assert!(matches!(result, Err(Nip104Error::InvalidInvite(_))));
         assert!(!alice.has_session(&owner));
     }
@@ -1864,8 +1844,7 @@ mod tests {
         let response = bob.accept_invite(&invite, None, NOW).unwrap();
         let grant = grant(&owner_key, bob.our_pubkey(), NOW);
 
-        let result =
-            alice.receive_invite_response_with_owner(&invite, &response, grant.event());
+        let result = alice.receive_invite_response_with_owner(&invite, &response, grant.event());
         assert!(matches!(result, Err(Nip104Error::InvalidInvite(_))));
     }
 
@@ -1942,7 +1921,10 @@ mod tests {
 
         // The live session survived, and the consumed message stays consumed.
         let second = bob.send(alice.our_pubkey(), b"second", NOW).unwrap();
-        assert_eq!(alice.process_event(&second[0]).unwrap().plaintext, b"second");
+        assert_eq!(
+            alice.process_event(&second[0]).unwrap().plaintext,
+            b"second"
+        );
         assert!(
             alice.process_event(&first[0]).is_none(),
             "the replay reopened the window on an already-consumed message"
@@ -1978,10 +1960,8 @@ mod tests {
         // first device has already been planned.
         let device_ids = alice.devices(&owner);
         let doomed = device_ids.last().unwrap().clone();
-        let before: Vec<crate::SessionState> = alice
-            .sessions()
-            .map(|(_, state)| state.clone())
-            .collect();
+        let before: Vec<crate::SessionState> =
+            alice.sessions().map(|(_, state)| state.clone()).collect();
         alice
             .peers
             .get_mut(&owner)
@@ -1996,18 +1976,18 @@ mod tests {
         assert!(matches!(err, Nip104Error::ChainExhausted));
 
         // The healthy device's chain is exactly where it was.
-        let after: Vec<crate::SessionState> = alice
-            .sessions()
-            .map(|(_, state)| state.clone())
-            .collect();
+        let after: Vec<crate::SessionState> =
+            alice.sessions().map(|(_, state)| state.clone()).collect();
         let healthy_before = &before[0];
         let healthy_after = &after[0];
         assert_eq!(
-            healthy_before.sending_chain_message_number,
-            healthy_after.sending_chain_message_number,
+            healthy_before.sending_chain_message_number, healthy_after.sending_chain_message_number,
             "a failed fan-out advanced a session it produced no event for"
         );
-        assert_eq!(healthy_before.sending_chain_key, healthy_after.sending_chain_key);
+        assert_eq!(
+            healthy_before.sending_chain_key,
+            healthy_after.sending_chain_key
+        );
     }
 
     #[test]
@@ -2241,7 +2221,9 @@ mod tests {
         // the senders he will still accept.
         for i in 0..100 {
             let _never_delivered = alice.send(&bpk, b"dropped", NOW).unwrap();
-            let seen = alice.send(&bpk, format!("seen{i}").as_bytes(), NOW).unwrap();
+            let seen = alice
+                .send(&bpk, format!("seen{i}").as_bytes(), NOW)
+                .unwrap();
             bob.process_event(&seen[0]).unwrap();
 
             let reply = bob.send(&apk, b"reply", NOW).unwrap();

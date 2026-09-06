@@ -595,20 +595,15 @@ mod tests {
         let mut first = relay.clone();
         let mut second = relay.clone();
 
-        let from_first = tokio::time::timeout(
-            std::time::Duration::from_millis(500),
-            first.recv(),
-        )
-        .await
-        .ok()
-        .flatten();
-        let from_second = tokio::time::timeout(
-            std::time::Duration::from_millis(500),
-            second.recv(),
-        )
-        .await
-        .ok()
-        .flatten();
+        let from_first = tokio::time::timeout(std::time::Duration::from_millis(500), first.recv())
+            .await
+            .ok()
+            .flatten();
+        let from_second =
+            tokio::time::timeout(std::time::Duration::from_millis(500), second.recv())
+                .await
+                .ok()
+                .flatten();
 
         let delivered = usize::from(from_first.is_some()) + usize::from(from_second.is_some());
         assert_eq!(
@@ -620,11 +615,7 @@ mod tests {
     #[tokio::test]
     async fn a_refused_upgrade_fails_the_connection() {
         let server = DeafRelay::start();
-        let outcome = NostrRelay::with_reconnect(
-            &server.url(),
-            ReconnectConfig::disabled(),
-        )
-        .await;
+        let outcome = NostrRelay::with_reconnect(&server.url(), ReconnectConfig::disabled()).await;
         assert!(matches!(
             outcome,
             Err(crate::errors::NostrRelayError::Connect(_))
@@ -634,7 +625,10 @@ mod tests {
     #[tokio::test]
     async fn a_bad_url_is_rejected_before_any_thread_starts() {
         let outcome = NostrRelay::new("not-a-relay-url").await;
-        assert!(matches!(outcome, Err(crate::errors::NostrRelayError::Url(_))));
+        assert!(matches!(
+            outcome,
+            Err(crate::errors::NostrRelayError::Url(_))
+        ));
     }
 
     #[test]
@@ -707,7 +701,10 @@ mod tests {
     fn error_display_and_source() {
         use std::error::Error as _;
         let e = crate::errors::NostrRelayError::SendError;
-        assert_eq!(e.to_string(), "the relay connection is not accepting messages");
+        assert_eq!(
+            e.to_string(),
+            "the relay connection is not accepting messages"
+        );
         assert!(e.source().is_none());
 
         let inner = crate::json::RelayJson::dummy_err();

@@ -183,14 +183,25 @@ mod tests {
         session.observe(r#"["REQ","c",{}]"#);
         assert_eq!(
             session.replay().collect::<Vec<_>>(),
-            vec![r#"["REQ","a",{}]"#, r#"["REQ","b",{}]"#, r#"["REQ","c",{}]"#]
+            vec![
+                r#"["REQ","a",{}]"#,
+                r#"["REQ","b",{}]"#,
+                r#"["REQ","c",{}]"#
+            ]
         );
     }
 
     #[test]
     fn a_malformed_frame_is_ignored_rather_than_panicking() {
         let mut session = Session::new();
-        for frame in ["", "[", "[\"REQ\"", "[\"REQ\",", "[\"REQ\",\"unterminated", "null"] {
+        for frame in [
+            "",
+            "[",
+            "[\"REQ\"",
+            "[\"REQ\",",
+            "[\"REQ\",\"unterminated",
+            "null",
+        ] {
             session.observe(frame);
         }
         assert!(session.is_empty());

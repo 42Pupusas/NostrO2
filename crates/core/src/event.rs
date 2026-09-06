@@ -54,7 +54,8 @@ pub trait NostrEvent {
     #[must_use]
     #[inline]
     fn event_id(&self) -> Option<crate::event_id::NostrEventId> {
-        self.id_bytes().map(crate::event_id::NostrEventId::from_bytes)
+        self.id_bytes()
+            .map(crate::event_id::NostrEventId::from_bytes)
     }
 
     #[must_use]

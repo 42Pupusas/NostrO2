@@ -336,13 +336,14 @@ impl SenderKeyState {
     /// exactly what the wrapper exists to prevent.
     fn derive_message_key<K: NostrKeypair>(
         chain_key: &[u8; 32],
-    ) -> (
-        zeroize::Zeroizing<[u8; 32]>,
-        zeroize::Zeroizing<[u8; 32]>,
-    ) {
+    ) -> (zeroize::Zeroizing<[u8; 32]>, zeroize::Zeroizing<[u8; 32]>) {
         let mut outs = K::kdf(chain_key, SENDER_KEY_KDF_SALT, 2);
-        let message_key = outs.pop().unwrap_or_else(|| zeroize::Zeroizing::new([0_u8; 32]));
-        let next_chain_key = outs.pop().unwrap_or_else(|| zeroize::Zeroizing::new([0_u8; 32]));
+        let message_key = outs
+            .pop()
+            .unwrap_or_else(|| zeroize::Zeroizing::new([0_u8; 32]));
+        let next_chain_key = outs
+            .pop()
+            .unwrap_or_else(|| zeroize::Zeroizing::new([0_u8; 32]));
         (next_chain_key, message_key)
     }
 

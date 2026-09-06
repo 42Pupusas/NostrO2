@@ -245,11 +245,10 @@ impl RelayDriver {
     /// Panics when the operating system refuses to spawn the thread.
     #[must_use]
     pub fn spawn(config: DriverConfig, tls: Option<crate::tls::RelayTls>) -> DriverPorts {
-        let (outbound_tx, outbound_rx) =
-            quetzalcoatl::mpsc::RingBuffer::<String>::new(quetzalcoatl::capacity::Capacity::at_least(
-                config.outbound_capacity,
-            ))
-            .split();
+        let (outbound_tx, outbound_rx) = quetzalcoatl::mpsc::RingBuffer::<String>::new(
+            quetzalcoatl::capacity::Capacity::at_least(config.outbound_capacity),
+        )
+        .split();
         let (inbound_tx, inbound_rx) = quetzalcoatl::spmc::RingBuffer::<DriverEvent>::new(
             quetzalcoatl::capacity::Capacity::at_least(config.inbound_capacity),
         )
@@ -356,7 +355,9 @@ impl RelayDriver {
                     }
                 }
                 Ok(Some(crate::socket::WsMessage::Close(reason))) => {
-                    return Some(reason.unwrap_or_else(|| "relay closed the connection".to_owned()));
+                    return Some(
+                        reason.unwrap_or_else(|| "relay closed the connection".to_owned()),
+                    );
                 }
                 Ok(None) => {}
                 Err(e) => return Some(e.to_string()),
@@ -386,9 +387,7 @@ impl RelayDriver {
                 }
                 Err(e) => Some(e.to_string()),
             },
-            crate::heartbeat::Liveness::Dead => {
-                Some("the relay stopped answering".to_owned())
-            }
+            crate::heartbeat::Liveness::Dead => Some("the relay stopped answering".to_owned()),
         }
     }
 
@@ -516,10 +515,9 @@ mod tests {
         }
 
         fn config(&self) -> DriverConfig {
-            DriverConfig::new(self.url())
-                .with_reconnect(crate::reconnect::ReconnectConfig::fixed(
-                    std::time::Duration::from_millis(50),
-                ))
+            DriverConfig::new(self.url()).with_reconnect(crate::reconnect::ReconnectConfig::fixed(
+                std::time::Duration::from_millis(50),
+            ))
         }
 
         fn spawn_driver(&self) -> DriverPorts {
@@ -555,11 +553,7 @@ mod tests {
     }
 
     impl Script {
-        fn serve(
-            self,
-            stream: std::net::TcpStream,
-            halt: &std::sync::atomic::AtomicBool,
-        ) {
+        fn serve(self, stream: std::net::TcpStream, halt: &std::sync::atomic::AtomicBool) {
             match self {
                 Self::Refuse => Self::refuse(stream),
                 Self::DropAfterUpgrade => Self::drop_after_upgrade(stream),
@@ -756,7 +750,9 @@ mod tests {
     #[test]
     fn a_trusting_driver_admits_a_forged_note() {
         let relay = FakeRelay::serving(Script::SendForgedNote);
-        let config = relay.config().with_verify(crate::verifier::VerifyPolicy::Trust);
+        let config = relay
+            .config()
+            .with_verify(crate::verifier::VerifyPolicy::Trust);
         let ports = RelayDriver::spawn(config, Some(crate::tls::RelayTls::testing()));
         assert!(matches!(
             Awaited::message(&ports),
@@ -868,10 +864,12 @@ mod tests {
     #[test]
     fn a_relay_that_answers_pings_keeps_its_connection() {
         let relay = FakeRelay::serving(Script::Echo);
-        let config = relay.config().with_heartbeat(crate::heartbeat::HeartbeatConfig {
-            idle_timeout: std::time::Duration::from_millis(20),
-            reply_timeout: std::time::Duration::from_millis(100),
-        });
+        let config = relay
+            .config()
+            .with_heartbeat(crate::heartbeat::HeartbeatConfig {
+                idle_timeout: std::time::Duration::from_millis(20),
+                reply_timeout: std::time::Duration::from_millis(100),
+            });
         let mut ports = RelayDriver::spawn(config, Some(crate::tls::RelayTls::testing()));
         assert_eq!(Awaited::handshake(&mut ports), Ok(()));
         Awaited::drain(&ports);

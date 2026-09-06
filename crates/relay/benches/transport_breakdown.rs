@@ -92,8 +92,7 @@ impl Burst {
             .iter()
             .map(|frame| {
                 let mut encoded = Vec::new();
-                coyoquil::Frame::Text(frame)
-                    .encode_masked(coyoquil::MaskKey::new(), &mut encoded);
+                coyoquil::Frame::Text(frame).encode_masked(coyoquil::MaskKey::new(), &mut encoded);
                 encoded
             })
             .collect()

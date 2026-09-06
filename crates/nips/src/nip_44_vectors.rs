@@ -21,10 +21,7 @@ type Tester = crate::tests::NipTester;
 /// One `valid.get_conversation_key` case: ECDH between `sec1` and `pub2` must
 /// derive exactly `conversation_key`.
 #[derive(Debug, Clone)]
-#[cfg_attr(
-    feature = "bourne",
-    derive(json_bourne::FromJson, json_bourne::ToJson)
-)]
+#[cfg_attr(feature = "bourne", derive(json_bourne::FromJson, json_bourne::ToJson))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ConversationKeyVector {
     pub sec1: String,
@@ -39,10 +36,7 @@ pub struct ConversationKeyVector {
 /// One `valid.get_message_keys` case: HKDF-expand of the shared conversation
 /// key under `nonce` must yield exactly these three subkeys.
 #[derive(Debug, Clone)]
-#[cfg_attr(
-    feature = "bourne",
-    derive(json_bourne::FromJson, json_bourne::ToJson)
-)]
+#[cfg_attr(feature = "bourne", derive(json_bourne::FromJson, json_bourne::ToJson))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MessageKeyVector {
     pub nonce: String,
@@ -53,10 +47,7 @@ pub struct MessageKeyVector {
 
 /// The `valid.get_message_keys` block: one conversation key, many nonces.
 #[derive(Debug, Clone)]
-#[cfg_attr(
-    feature = "bourne",
-    derive(json_bourne::FromJson, json_bourne::ToJson)
-)]
+#[cfg_attr(feature = "bourne", derive(json_bourne::FromJson, json_bourne::ToJson))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MessageKeysBlock {
     pub conversation_key: String,
@@ -66,10 +57,7 @@ pub struct MessageKeysBlock {
 /// One `valid.encrypt_decrypt` case: a full known-answer test. Encryption is
 /// deterministic here because the nonce is supplied.
 #[derive(Debug, Clone)]
-#[cfg_attr(
-    feature = "bourne",
-    derive(json_bourne::FromJson, json_bourne::ToJson)
-)]
+#[cfg_attr(feature = "bourne", derive(json_bourne::FromJson, json_bourne::ToJson))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct EncryptDecryptVector {
     pub sec1: String,
@@ -83,10 +71,7 @@ pub struct EncryptDecryptVector {
 /// One `valid.encrypt_decrypt_long_msg` case. The plaintext and payload are
 /// given as SHA-256 digests rather than inline, since they run to 64 KiB.
 #[derive(Debug, Clone)]
-#[cfg_attr(
-    feature = "bourne",
-    derive(json_bourne::FromJson, json_bourne::ToJson)
-)]
+#[cfg_attr(feature = "bourne", derive(json_bourne::FromJson, json_bourne::ToJson))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LongMessageVector {
     pub conversation_key: String,
@@ -99,10 +84,7 @@ pub struct LongMessageVector {
 
 /// One `invalid.get_conversation_key` case: `note` says why it must fail.
 #[derive(Debug, Clone)]
-#[cfg_attr(
-    feature = "bourne",
-    derive(json_bourne::FromJson, json_bourne::ToJson)
-)]
+#[cfg_attr(feature = "bourne", derive(json_bourne::FromJson, json_bourne::ToJson))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct InvalidConversationKeyVector {
     pub sec1: String,
@@ -113,10 +95,7 @@ pub struct InvalidConversationKeyVector {
 /// One `invalid.decrypt` case: a payload that must be refused under the given
 /// conversation key, for the reason in `note`.
 #[derive(Debug, Clone)]
-#[cfg_attr(
-    feature = "bourne",
-    derive(json_bourne::FromJson, json_bourne::ToJson)
-)]
+#[cfg_attr(feature = "bourne", derive(json_bourne::FromJson, json_bourne::ToJson))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct InvalidDecryptVector {
     pub conversation_key: String,
@@ -127,10 +106,7 @@ pub struct InvalidDecryptVector {
 }
 
 #[derive(Debug, Clone)]
-#[cfg_attr(
-    feature = "bourne",
-    derive(json_bourne::FromJson, json_bourne::ToJson)
-)]
+#[cfg_attr(feature = "bourne", derive(json_bourne::FromJson, json_bourne::ToJson))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ValidVectors {
     pub get_conversation_key: Vec<ConversationKeyVector>,
@@ -141,10 +117,7 @@ pub struct ValidVectors {
 }
 
 #[derive(Debug, Clone)]
-#[cfg_attr(
-    feature = "bourne",
-    derive(json_bourne::FromJson, json_bourne::ToJson)
-)]
+#[cfg_attr(feature = "bourne", derive(json_bourne::FromJson, json_bourne::ToJson))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct InvalidVectors {
     pub encrypt_msg_lengths: Vec<usize>,
@@ -153,10 +126,7 @@ pub struct InvalidVectors {
 }
 
 #[derive(Debug, Clone)]
-#[cfg_attr(
-    feature = "bourne",
-    derive(json_bourne::FromJson, json_bourne::ToJson)
-)]
+#[cfg_attr(feature = "bourne", derive(json_bourne::FromJson, json_bourne::ToJson))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct V2Vectors {
     pub valid: ValidVectors,
@@ -165,10 +135,7 @@ pub struct V2Vectors {
 
 /// The vendored vector file, parsed.
 #[derive(Debug, Clone)]
-#[cfg_attr(
-    feature = "bourne",
-    derive(json_bourne::FromJson, json_bourne::ToJson)
-)]
+#[cfg_attr(feature = "bourne", derive(json_bourne::FromJson, json_bourne::ToJson))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Nip44Vectors {
     pub v2: V2Vectors,
@@ -337,12 +304,9 @@ mod tests {
 
             let conversation_key = Nip44Vectors::key32(&case.conversation_key);
             let nonce = Nip44Vectors::key32(&case.nonce);
-            let payload = <Tester as Nip44>::encrypt_v2(
-                &conversation_key,
-                &nonce,
-                case.plaintext.as_bytes(),
-            )
-            .unwrap();
+            let payload =
+                <Tester as Nip44>::encrypt_v2(&conversation_key, &nonce, case.plaintext.as_bytes())
+                    .unwrap();
             assert_eq!(
                 payload, case.payload,
                 "vector {i}: payload mismatch for plaintext {:?}",

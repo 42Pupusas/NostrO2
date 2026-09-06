@@ -413,10 +413,7 @@ impl<'de> serde::de::Visitor<'de> for NostrRelayEventVisitor {
         f.write_str("a nostr relay frame")
     }
 
-    fn visit_seq<A: serde::de::SeqAccess<'de>>(
-        self,
-        mut seq: A,
-    ) -> Result<Self::Value, A::Error> {
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         use serde::de::Error as _;
 
         let tag: RelayEventTag = seq
@@ -665,18 +662,16 @@ impl<'de> serde::Deserialize<'de> for NostrClientEvent {
                 }
             }
             RelayEventTag::Req => {
-                let sub_id: String =
-                    serde_json::from_value(from_val(rest_iter.next(), "sub_id")?)
-                        .map_err(D::Error::custom)?;
+                let sub_id: String = serde_json::from_value(from_val(rest_iter.next(), "sub_id")?)
+                    .map_err(D::Error::custom)?;
                 let filter: super::subscriptions::NostrSubscription =
                     serde_json::from_value(from_val(rest_iter.next(), "filter")?)
                         .map_err(D::Error::custom)?;
                 Self::Subscribe(tag, sub_id, filter)
             }
             RelayEventTag::Close => {
-                let sub_id: String =
-                    serde_json::from_value(from_val(rest_iter.next(), "sub_id")?)
-                        .map_err(D::Error::custom)?;
+                let sub_id: String = serde_json::from_value(from_val(rest_iter.next(), "sub_id")?)
+                    .map_err(D::Error::custom)?;
                 Self::CloseSubscriptionEvent(tag, sub_id)
             }
             RelayEventTag::Ok
@@ -809,7 +804,9 @@ mod tests {
     }
 
     #[cfg(feature = "bourne")]
-    fn round_trip<T: json_bourne::ToJson + for<'a> json_bourne::FromJson<'a> + std::fmt::Debug + PartialEq>(
+    fn round_trip<
+        T: json_bourne::ToJson + for<'a> json_bourne::FromJson<'a> + std::fmt::Debug + PartialEq,
+    >(
         val: &T,
     ) {
         let json = to_json_string(val);
@@ -817,7 +814,9 @@ mod tests {
         assert_eq!(val, &back);
     }
     #[cfg(feature = "serde")]
-    fn round_trip<T: serde::Serialize + serde::de::DeserializeOwned + std::fmt::Debug + PartialEq>(
+    fn round_trip<
+        T: serde::Serialize + serde::de::DeserializeOwned + std::fmt::Debug + PartialEq,
+    >(
         val: &T,
     ) {
         let json = to_json_string(val);

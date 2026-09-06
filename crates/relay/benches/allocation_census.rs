@@ -50,12 +50,7 @@ unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
         unsafe { std::alloc::System.dealloc(ptr, layout) };
     }
 
-    unsafe fn realloc(
-        &self,
-        ptr: *mut u8,
-        layout: std::alloc::Layout,
-        new_size: usize,
-    ) -> *mut u8 {
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
         if COUNTING.load(std::sync::atomic::Ordering::Relaxed) {
             REALLOCS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             BYTES.fetch_add(
@@ -232,11 +227,7 @@ impl Census {
     fn event_only(notes: &[String]) {
         let events: Vec<nostro2::NostrRelayEvent> = notes
             .iter()
-            .map(|note| {
-                format!("[\"EVENT\",\"bench\",{note}]")
-                    .parse()
-                    .unwrap()
-            })
+            .map(|note| format!("[\"EVENT\",\"bench\",{note}]").parse().unwrap())
             .collect();
         let url: std::sync::Arc<nostro2_relay::RelayUrl> =
             std::sync::Arc::new("ws://127.0.0.1:1".parse().unwrap());

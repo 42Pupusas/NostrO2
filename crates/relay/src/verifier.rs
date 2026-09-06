@@ -274,7 +274,10 @@ mod tests {
     /// startup instead of learning the truth from traffic.
     #[test]
     fn enforcement_reflects_both_the_policy_and_the_build() {
-        assert_eq!(NoteVerifier::new().is_enforcing(), NoteVerifier::has_curve());
+        assert_eq!(
+            NoteVerifier::new().is_enforcing(),
+            NoteVerifier::has_curve()
+        );
         assert!(!NoteVerifier::with_policy(VerifyPolicy::Trust).is_enforcing());
     }
 }

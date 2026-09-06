@@ -408,7 +408,8 @@ mod tests {
         );
 
         // A 12-word phrase carries 16 bytes of entropy, not a 32-byte key.
-        let twelve = "leader monkey parrot ring guide accident before fence cannon height naive bean";
+        let twelve =
+            "leader monkey parrot ring guide accident before fence cannon height naive bean";
         assert!(
             NostrKeypair::from_mnemonic(twelve, xinachtli::Language::English).is_err(),
             "a 12-word phrase has too little entropy to be a key"

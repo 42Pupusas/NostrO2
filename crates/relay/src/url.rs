@@ -78,8 +78,12 @@ pub enum RelayUrlError {
 impl std::fmt::Display for RelayUrlError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::MissingScheme => f.write_str("relay url needs a scheme, e.g. wss://relay.example.com"),
-            Self::UnknownScheme(s) => write!(f, "unsupported relay scheme '{s}', expected ws or wss"),
+            Self::MissingScheme => {
+                f.write_str("relay url needs a scheme, e.g. wss://relay.example.com")
+            }
+            Self::UnknownScheme(s) => {
+                write!(f, "unsupported relay scheme '{s}', expected ws or wss")
+            }
             Self::EmptyHost => f.write_str("relay url has no host"),
             Self::InvalidHost(h) => write!(f, "invalid relay host '{h}'"),
             Self::InvalidPort(p) => write!(f, "invalid relay port '{p}'"),
@@ -160,9 +164,7 @@ impl RelayUrl {
         }
 
         if let Some(stripped) = authority.strip_prefix('[') {
-            let close = stripped
-                .find(']')
-                .ok_or(RelayUrlError::UnclosedIpv6Host)?;
+            let close = stripped.find(']').ok_or(RelayUrlError::UnclosedIpv6Host)?;
             let host = &stripped[..close];
             let port = Self::parse_port(&stripped[close + 1..], scheme)?;
             return Ok((Self::validate_host(host)?, port));
@@ -376,7 +378,10 @@ mod tests {
 
     #[test]
     fn a_missing_scheme_is_an_error() {
-        assert_eq!(Parsed::err("relay.example.com"), RelayUrlError::MissingScheme);
+        assert_eq!(
+            Parsed::err("relay.example.com"),
+            RelayUrlError::MissingScheme
+        );
     }
 
     #[test]
@@ -411,7 +416,10 @@ mod tests {
 
     #[test]
     fn an_unclosed_ipv6_host_is_an_error() {
-        assert_eq!(Parsed::err("ws://[::1:7777"), RelayUrlError::UnclosedIpv6Host);
+        assert_eq!(
+            Parsed::err("ws://[::1:7777"),
+            RelayUrlError::UnclosedIpv6Host
+        );
     }
 
     #[test]

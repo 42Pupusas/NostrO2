@@ -3,10 +3,7 @@ use crate::tags::NostrTags;
 use nostro2_traits::hex::Hexable;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    feature = "bourne",
-    derive(json_bourne::FromJson, json_bourne::ToJson)
-)]
+#[cfg_attr(feature = "bourne", derive(json_bourne::FromJson, json_bourne::ToJson))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct NostrNote {
     pub pubkey: String,
@@ -17,10 +14,16 @@ pub struct NostrNote {
     pub tags: NostrTags,
     pub content: String,
     #[cfg_attr(feature = "bourne", bourne(skip_if_none))]
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip_serializing_if = "Option::is_none", default)
+    )]
     pub id: Option<String>,
     #[cfg_attr(feature = "bourne", bourne(skip_if_none))]
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none", default))]
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip_serializing_if = "Option::is_none", default)
+    )]
     pub sig: Option<String>,
 }
 

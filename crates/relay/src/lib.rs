@@ -124,19 +124,19 @@ mod socket;
 mod tls;
 mod url;
 mod verifier;
+pub use driver::{DriverConfig, DriverEvent, DriverPorts, Handshake, RelayDriver};
+pub use guard::{DriverGuard, Shutdown};
+pub use heartbeat::{Heartbeat, HeartbeatConfig, Liveness};
 pub use nostro2;
+pub use pool::NostrPool;
+pub use pool_event::PoolEvent;
+pub use reconnect::{ReconnectConfig, ReconnectSchedule};
+pub use relay::NostrRelay;
 /// The `rustls` this crate links.
 ///
 /// Build custom [`RelayTls`] configurations against this re-export, so the
 /// types match the version the driver uses.
 pub use rustls;
-pub use pool::NostrPool;
-pub use pool_event::PoolEvent;
-pub use driver::{DriverConfig, DriverEvent, DriverPorts, Handshake, RelayDriver};
-pub use guard::{DriverGuard, Shutdown};
-pub use heartbeat::{Heartbeat, HeartbeatConfig, Liveness};
-pub use reconnect::{ReconnectConfig, ReconnectSchedule};
-pub use relay::NostrRelay;
 pub use session::Session;
 pub use socket::{WsMessage, WsSocket, WsSocketError};
 pub use tls::{RelayTls, RelayTlsError};

@@ -157,7 +157,10 @@ mod tests {
 
         let mut map = BTreeMap::new();
         map.insert(7_u32, "banked".to_owned());
-        assert_eq!(SecretSlot::take_from(&mut map, 7).as_deref(), Some("banked"));
+        assert_eq!(
+            SecretSlot::take_from(&mut map, 7).as_deref(),
+            Some("banked")
+        );
         assert!(map.is_empty(), "taking must remove the entry");
         assert_eq!(SecretSlot::take_from(&mut map, 7), None);
 

@@ -113,10 +113,7 @@ fn a_missing_provider_is_a_readable_error() {
     if std::env::var_os("NOSTRO2_RELAY_NO_PROVIDER_CHILD").is_some() {
         let error = nostro2_relay::RelayTls::new()
             .expect_err("this build links no provider and none was installed");
-        assert!(matches!(
-            error,
-            nostro2_relay::RelayTlsError::NoProvider
-        ));
+        assert!(matches!(error, nostro2_relay::RelayTlsError::NoProvider));
 
         let text = error.to_string();
         assert!(text.contains("rustls-ring"), "{text}");

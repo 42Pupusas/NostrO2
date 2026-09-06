@@ -306,8 +306,7 @@ impl RuntimeFreeRun {
     fn open(url: &str, verify: nostro2_relay::VerifyPolicy) -> Self {
         let parsed = nostro2_relay::RelayUrl::parse(url).unwrap();
         let config = nostro2_relay::DriverConfig::new(parsed).with_verify(verify);
-        let ports =
-            nostro2_relay::RelayDriver::spawn(config, None);
+        let ports = nostro2_relay::RelayDriver::spawn(config, None);
         ports.outbound.push(Fixture::request_frame()).unwrap();
         let nostro2_relay::DriverPorts { inbound, guard, .. } = ports;
         Self {
@@ -413,7 +412,10 @@ impl TokioRun {
 ///
 /// This is the like-for-like comparison: no connect, no teardown, just the
 /// pipeline moving, parsing, and checking events.
-#[divan::bench(name = "steady state: nostro2-relay (thread + rings)", sample_count = 20)]
+#[divan::bench(
+    name = "steady state: nostro2-relay (thread + rings)",
+    sample_count = 20
+)]
 fn steady_nostro2(bencher: divan::Bencher) {
     let relay = FixtureRelay::start(Fixture::notes(COUNT));
     let url = relay.url();
@@ -439,7 +441,10 @@ fn steady_nostro2_transport(bencher: divan::Bencher) {
 ///
 /// This arm joins the driver thread, so it includes the full teardown. The
 /// `nostr-sdk` arm below does not, because `disconnect` only signals.
-#[divan::bench(name = "lifecycle: nostro2-relay (joins its thread)", sample_count = 20)]
+#[divan::bench(
+    name = "lifecycle: nostro2-relay (joins its thread)",
+    sample_count = 20
+)]
 fn lifecycle_nostro2(bencher: divan::Bencher) {
     let relay = FixtureRelay::start(Fixture::notes(COUNT));
     let url = relay.url();
@@ -469,7 +474,10 @@ fn steady_nostr_sdk(bencher: divan::Bencher) {
 }
 
 /// Connect, drain, and disconnect through `nostr-sdk`.
-#[divan::bench(name = "lifecycle: nostr-sdk (signals, does not join)", sample_count = 20)]
+#[divan::bench(
+    name = "lifecycle: nostr-sdk (signals, does not join)",
+    sample_count = 20
+)]
 fn lifecycle_nostr_sdk(bencher: divan::Bencher) {
     let relay = FixtureRelay::start(Fixture::notes(COUNT));
     let url = relay.url();

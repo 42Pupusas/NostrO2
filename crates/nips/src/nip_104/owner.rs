@@ -97,9 +97,9 @@ impl OwnerAttestation {
             tags,
             ..Default::default()
         };
-        event.sign_with(owner_signer).map_err(|_| {
-            Nip104Error::Signer(nostro2_traits::SignerError::InvalidSignature)
-        })?;
+        event
+            .sign_with(owner_signer)
+            .map_err(|_| Nip104Error::Signer(nostro2_traits::SignerError::InvalidSignature))?;
         Ok(Self {
             owner: owner_signer.public_key(),
             device: device.to_owned(),
@@ -134,9 +134,7 @@ impl OwnerAttestation {
             .find_tags_ref(DEVICE_TAG)
             .into_iter()
             .next()
-            .ok_or_else(|| {
-                Nip104Error::InvalidInvite("owner attestation names no device".into())
-            })?
+            .ok_or_else(|| Nip104Error::InvalidInvite("owner attestation names no device".into()))?
             .to_owned();
         // An unparseable expiry is refused rather than read as "never
         // expires": the lenient reading turns a typo into a permanent grant.
@@ -283,7 +281,8 @@ mod tests {
         assert_eq!(issued.device(), device);
 
         let verified =
-            OwnerAttestation::verify_without_expiry(issued.event(), &owner.public_key(), &device).unwrap();
+            OwnerAttestation::verify_without_expiry(issued.event(), &owner.public_key(), &device)
+                .unwrap();
         assert!(verified.authorizes(&owner.public_key(), &device));
     }
 
@@ -296,8 +295,12 @@ mod tests {
         let issued = OwnerAttestation::issue(&owner, &device, NOW).unwrap();
         assert!(!issued.authorizes(&owner.public_key(), &other_device));
         assert!(
-            OwnerAttestation::verify_without_expiry(issued.event(), &owner.public_key(), &other_device)
-        .is_err()
+            OwnerAttestation::verify_without_expiry(
+                issued.event(),
+                &owner.public_key(),
+                &other_device
+            )
+            .is_err()
         );
     }
 
@@ -317,8 +320,12 @@ mod tests {
         assert!(forged.authorizes(&attacker_pubkey, &attacker_pubkey));
         assert!(!forged.authorizes(&victim_owner, &attacker_pubkey));
         assert!(
-            OwnerAttestation::verify_without_expiry(forged.event(), &victim_owner, &attacker_pubkey)
-        .is_err(),
+            OwnerAttestation::verify_without_expiry(
+                forged.event(),
+                &victim_owner,
+                &attacker_pubkey
+            )
+            .is_err(),
             "a self-signed grant must not authorize a foreign owner"
         );
     }
@@ -332,22 +339,22 @@ mod tests {
         let owner_pubkey = owner.public_key();
         let expiry = NOW + 3600;
 
-        let grant =
-            OwnerAttestation::issue_until(&owner, &device, NOW, Some(expiry)).unwrap();
+        let grant = OwnerAttestation::issue_until(&owner, &device, NOW, Some(expiry)).unwrap();
         assert_eq!(grant.expires_at(), Some(expiry));
 
         assert!(!grant.is_expired_at(expiry - 1));
         assert!(grant.authorizes_at(&owner_pubkey, &device, expiry - 1));
-        assert!(OwnerAttestation::verify_at(grant.event(), &owner_pubkey, &device, expiry - 1).is_ok());
+        assert!(
+            OwnerAttestation::verify_at(grant.event(), &owner_pubkey, &device, expiry - 1).is_ok()
+        );
 
         // The expiry is inclusive: at the stated second the grant is spent.
         assert!(grant.is_expired_at(expiry));
         assert!(!grant.authorizes_at(&owner_pubkey, &device, expiry));
         assert!(grant.is_expired_at(expiry + 1));
 
-        let err =
-            OwnerAttestation::verify_at(grant.event(), &owner_pubkey, &device, expiry + 1)
-                .unwrap_err();
+        let err = OwnerAttestation::verify_at(grant.event(), &owner_pubkey, &device, expiry + 1)
+            .unwrap_err();
         assert!(
             matches!(err, Nip104Error::InvalidInvite(_)),
             "an expired grant still authorized, got {err:?}"
@@ -356,8 +363,8 @@ mod tests {
         // The clockless call cannot check expiry and says so in its docs; it
         // still accepts the lapsed grant.
         assert!(
-        OwnerAttestation::verify_without_expiry(grant.event(), &owner_pubkey, &device).is_ok()
-    );
+            OwnerAttestation::verify_without_expiry(grant.event(), &owner_pubkey, &device).is_ok()
+        );
     }
 
     /// A grant with no expiration never lapses, and that is a deliberate
@@ -381,13 +388,14 @@ mod tests {
         let owner = ident(0x14);
         let device = ident(0x15).public_key();
         let expiry = NOW + 60;
-        let grant =
-            OwnerAttestation::issue_until(&owner, &device, NOW, Some(expiry)).unwrap();
+        let grant = OwnerAttestation::issue_until(&owner, &device, NOW, Some(expiry)).unwrap();
 
         let mut extended = grant.event().clone();
         extended.tags = nostro2::NostrTags::new();
         extended.tags.add_parameter_tag(&device);
-        extended.tags.add_custom_tag("expiration", &(expiry + 86_400).to_string());
+        extended
+            .tags
+            .add_custom_tag("expiration", &(expiry + 86_400).to_string());
         assert!(
             OwnerAttestation::from_event(&extended).is_err(),
             "editing the expiry must break the signature"
@@ -419,10 +427,7 @@ mod tests {
         event.sign_with(&owner).unwrap();
 
         let err = OwnerAttestation::from_event(&event).unwrap_err();
-        assert!(
-            matches!(err, Nip104Error::InvalidInvite(_)),
-            "got {err:?}"
-        );
+        assert!(matches!(err, Nip104Error::InvalidInvite(_)), "got {err:?}");
     }
 
     #[test]

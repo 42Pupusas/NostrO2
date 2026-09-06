@@ -35,10 +35,9 @@ impl std::fmt::Display for NostrRelayError {
             Self::Tls(e) => write!(f, "{e}"),
             Self::Serde(e) => write!(f, "serialization error: {e}"),
             Self::SendError => f.write_str("the relay connection is not accepting messages"),
-            Self::PartialSend { delivered, total } => write!(
-                f,
-                "the message reached {delivered} of {total} relays"
-            ),
+            Self::PartialSend { delivered, total } => {
+                write!(f, "the message reached {delivered} of {total} relays")
+            }
         }
     }
 }

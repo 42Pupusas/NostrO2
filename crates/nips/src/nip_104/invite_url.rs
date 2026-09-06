@@ -17,10 +17,7 @@ type Result<T> = std::result::Result<T, Nip104Error>;
 /// Field names are camelCase to match the reference implementation's
 /// `getUrl` output byte-for-byte.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "bourne",
-    derive(json_bourne::FromJson, json_bourne::ToJson)
-)]
+#[cfg_attr(feature = "bourne", derive(json_bourne::FromJson, json_bourne::ToJson))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct InviteUrlPayload {
     pub inviter: String,
@@ -165,9 +162,8 @@ mod tests {
     /// that divergence predates this type.
     #[test]
     fn fields_are_read_by_name_not_by_position() {
-        let reversed = format!(
-            r#"{{"sharedSecret":"{SECRET}","ephemeralKey":"{KEY}","inviter":"{KEY}"}}"#
-        );
+        let reversed =
+            format!(r#"{{"sharedSecret":"{SECRET}","ephemeralKey":"{KEY}","inviter":"{KEY}"}}"#);
         let parsed = InviteUrlPayload::parse(&reversed).unwrap();
         assert_eq!(parsed.shared_secret, SECRET);
         assert_eq!(parsed.inviter, KEY);

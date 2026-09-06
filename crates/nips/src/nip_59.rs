@@ -126,9 +126,7 @@ pub trait Nip59: crate::nip_44::Nip44 + nostro2::NostrSigner {
             )));
         }
         if !seal_note.tags.is_empty() {
-            return Err(Nip59Error::ParseError(
-                "a seal must carry no tags".into(),
-            ));
+            return Err(Nip59Error::ParseError("a seal must carry no tags".into()));
         }
         if !seal_note.verify() {
             return Err(Nip59Error::ParseError(
@@ -145,9 +143,7 @@ pub trait Nip59: crate::nip_44::Nip44 + nostro2::NostrSigner {
             ));
         }
         if rumor_note.sig.is_some() {
-            return Err(Nip59Error::ParseError(
-                "a rumor must be unsigned".into(),
-            ));
+            return Err(Nip59Error::ParseError("a rumor must be unsigned".into()));
         }
         // `verify_content`, not `verify`: a rumor has no signature to check,
         // but its id must still be the hash of its own fields.
@@ -466,9 +462,7 @@ mod tests {
         let recv_pk = recv.public_key();
 
         // A well-formed giftwrap, then re-kinded to something else.
-        let mut wrong_outer = sender
-            .giftwrap(&mut mknote("payload"), &recv_pk)
-            .unwrap();
+        let mut wrong_outer = sender.giftwrap(&mut mknote("payload"), &recv_pk).unwrap();
         wrong_outer.kind = 1;
         assert!(recv.rumor(&wrong_outer).is_err());
 
@@ -482,7 +476,9 @@ mod tests {
             created_at: 1_700_000_000,
             ..Default::default()
         };
-        sender.nip44_encrypt_note(&mut not_a_seal, &recv_pk).unwrap();
+        sender
+            .nip44_encrypt_note(&mut not_a_seal, &recv_pk)
+            .unwrap();
         not_a_seal.sign_with(&sender).unwrap();
 
         let tk = NipTester::generate();

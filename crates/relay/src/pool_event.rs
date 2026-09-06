@@ -116,10 +116,7 @@ mod tests {
     }
 
     fn note_event() -> nostro2::NostrRelayEvent {
-        nostro2::NostrRelayEvent::EndOfSubscription(
-            nostro2::RelayEventTag::Eose,
-            "sub".to_string(),
-        )
+        nostro2::NostrRelayEvent::EndOfSubscription(nostro2::RelayEventTag::Eose, "sub".to_string())
     }
 
     // A merged stream is only actionable when a disconnect names its relay.
@@ -231,5 +228,4 @@ mod tests {
         assert_eq!(one.as_message(), two.as_message());
         assert_ne!(one.url(), two.url());
     }
-
 }

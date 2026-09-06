@@ -80,7 +80,8 @@ pub trait Nip17: crate::nip_59::Nip59 {
             ..Default::default()
         };
         for relay in relays {
-            note.tags.add_row(["relay".to_string(), (*relay).to_string()]);
+            note.tags
+                .add_row(["relay".to_string(), (*relay).to_string()]);
         }
         note.sign_with(self).map_err(Nip17Error::SigningError)?;
         Ok(note)

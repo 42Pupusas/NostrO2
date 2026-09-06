@@ -264,7 +264,11 @@ mod tests {
         );
 
         let same_instant = grant(Some(NOW));
-        assert!(GrantPolicy::default().check(&same_instant, NOW - 1).is_err());
+        assert!(
+            GrantPolicy::default()
+                .check(&same_instant, NOW - 1)
+                .is_err()
+        );
     }
 
     /// A manager with no clock can still tell an unbounded grant from a
@@ -283,9 +287,7 @@ mod tests {
             "a clockless consumer can still measure the lifetime"
         );
         assert!(
-            policy
-                .check_without_clock(&grant(Some(NOW - 60)))
-                .is_err(),
+            policy.check_without_clock(&grant(Some(NOW - 60))).is_err(),
             "an incoherent grant needs no clock to refuse"
         );
 

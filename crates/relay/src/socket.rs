@@ -74,8 +74,12 @@ impl std::error::Error for WsSocketError {
         match self {
             Self::Io(e) => Some(e),
             Self::Tls(e) => Some(e),
-            Self::Resolve(_) | Self::Handshake(_) | Self::Protocol(_) | Self::HeadTooLarge
-            | Self::Eof | Self::WriteStalled => None,
+            Self::Resolve(_)
+            | Self::Handshake(_)
+            | Self::Protocol(_)
+            | Self::HeadTooLarge
+            | Self::Eof
+            | Self::WriteStalled => None,
         }
     }
 }
@@ -286,10 +290,7 @@ impl WsSocket {
     /// # Errors
     ///
     /// Returns [`WsSocketError::Io`] when the socket refuses the option.
-    pub fn set_read_timeout(
-        &self,
-        timeout: std::time::Duration,
-    ) -> Result<(), WsSocketError> {
+    pub fn set_read_timeout(&self, timeout: std::time::Duration) -> Result<(), WsSocketError> {
         self.transport.set_read_timeout(Some(timeout))?;
         Ok(())
     }

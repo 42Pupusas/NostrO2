@@ -293,7 +293,10 @@ mod tests {
     fn a_caller_supplied_provider_builds_a_config() {
         let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
         let tls = RelayTls::with_provider(provider).expect("the provider builds a client config");
-        assert!(tls.connect("relay.example.com", Fixture::loopback_stream()).is_ok());
+        assert!(
+            tls.connect("relay.example.com", Fixture::loopback_stream())
+                .is_ok()
+        );
     }
 
     #[test]
@@ -324,7 +327,10 @@ mod tests {
         .with_no_client_auth();
 
         let tls = RelayTls::from_config(config);
-        assert!(tls.connect("relay.example.com", Fixture::loopback_stream()).is_ok());
+        assert!(
+            tls.connect("relay.example.com", Fixture::loopback_stream())
+                .is_ok()
+        );
     }
 
     #[test]

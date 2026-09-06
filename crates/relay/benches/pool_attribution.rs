@@ -98,7 +98,10 @@ fn build_message_only(bencher: divan::Bencher) {
 
 /// The box the driver already allocates for every message, unchanged by
 /// attribution. This is the allocation that was there in 0.7.0 too.
-#[divan::bench(name = "baseline: Box::new(event) as the driver does", sample_count = 50)]
+#[divan::bench(
+    name = "baseline: Box::new(event) as the driver does",
+    sample_count = 50
+)]
 fn box_event(bencher: divan::Bencher) {
     let event = Fixture::event();
     bencher.bench_local(|| {
@@ -121,7 +124,9 @@ fn parse_frame(bencher: divan::Bencher) {
     bencher.bench_local(|| {
         for _ in 0..COUNT {
             divan::black_box(
-                divan::black_box(&frame).parse::<nostro2::NostrRelayEvent>().ok(),
+                divan::black_box(&frame)
+                    .parse::<nostro2::NostrRelayEvent>()
+                    .ok(),
             );
         }
     });
