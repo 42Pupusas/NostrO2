@@ -3,6 +3,7 @@ name = "xtask"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Workspace verification matrix: builds, tests, and lints every supported feature combination."
+description = "Workspace verification tools: the feature matrix and a RustSec advisory scan."
 
 [dependencies]
+semver = "1"

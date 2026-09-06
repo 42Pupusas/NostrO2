@@ -81,16 +81,13 @@ mod tests {
     #[test]
     fn the_matrix_covers_both_curves_for_every_package() {
         let matrix = Matrix::new();
-        for package in [
-            "nostro2",
-            "nostro2-signer",
-            "nostro2-nips",
-            "nostro2-relay",
-        ] {
+        for package in ["nostro2", "nostro2-signer", "nostro2-nips", "nostro2-relay"] {
             for curve in ["k256", "secp256k1"] {
                 assert!(
-                    matrix.combos().iter().any(|c| c.package() == package
-                        && c.feature_list().contains(curve)),
+                    matrix
+                        .combos()
+                        .iter()
+                        .any(|c| c.package() == package && c.feature_list().contains(curve)),
                     "{package} never gets built with {curve}, so {curve} can rot unnoticed"
                 );
             }
@@ -100,16 +97,13 @@ mod tests {
     #[test]
     fn the_matrix_covers_both_json_backends_for_every_package() {
         let matrix = Matrix::new();
-        for package in [
-            "nostro2",
-            "nostro2-signer",
-            "nostro2-nips",
-            "nostro2-relay",
-        ] {
+        for package in ["nostro2", "nostro2-signer", "nostro2-nips", "nostro2-relay"] {
             for json in ["serde", "bourne"] {
                 assert!(
-                    matrix.combos().iter().any(|c| c.package() == package
-                        && c.feature_list().contains(json)),
+                    matrix
+                        .combos()
+                        .iter()
+                        .any(|c| c.package() == package && c.feature_list().contains(json)),
                     "{package} never gets built with {json}"
                 );
             }
