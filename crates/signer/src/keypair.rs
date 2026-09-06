@@ -81,10 +81,10 @@ impl NostrKeypairTrait for NostrKeypair {
 
     #[cfg(feature = "k256")]
     fn generate() -> Self {
-        let mut secret = [0_u8; 32];
+        let mut secret = zeroize::Zeroizing::new([0_u8; 32]);
         for _ in 0..3 {
-            getrandom::fill(&mut secret).expect("getrandom failed");
-            let field_bytes = k256::FieldBytes::from(secret);
+            getrandom::fill(secret.as_mut_slice()).expect("getrandom failed");
+            let field_bytes = k256::FieldBytes::from(*secret);
             if let Ok(sk) = k256::schnorr::SigningKey::from_bytes(&field_bytes) {
                 return Self { inner: sk };
             }
@@ -94,10 +94,10 @@ impl NostrKeypairTrait for NostrKeypair {
 
     #[cfg(feature = "secp256k1")]
     fn generate() -> Self {
-        let mut secret = [0_u8; 32];
+        let mut secret = zeroize::Zeroizing::new([0_u8; 32]);
         for _ in 0..3 {
-            getrandom::fill(&mut secret).expect("getrandom failed");
-            if let Ok(sk) = secp256k1::SecretKey::from_byte_array(secret) {
+            getrandom::fill(secret.as_mut_slice()).expect("getrandom failed");
+            if let Ok(sk) = secp256k1::SecretKey::from_byte_array(*secret) {
                 return Self {
                     inner: secp256k1::Keypair::from_secret_key(secp256k1::SECP256K1, &sk),
                 };
@@ -113,7 +113,8 @@ impl NostrKeypairTrait for NostrKeypair {
         compressed[1..].copy_from_slice(peer_xonly);
         let public_key = k256::PublicKey::from_sec1_bytes(&compressed)
             .map_err(|_| SignerError::InvalidPublicKey)?;
-        let secret_key = k256::SecretKey::from_slice(&self.inner.to_bytes())
+        let secret_bytes = zeroize::Zeroizing::new(self.inner.to_bytes());
+        let secret_key = k256::SecretKey::from_slice(secret_bytes.as_slice())
             .unwrap_or_else(|_| unreachable!("our own signing key bytes are always valid"));
         let shared =
             k256::ecdh::diffie_hellman(secret_key.to_nonzero_scalar(), public_key.as_affine());
@@ -165,8 +166,10 @@ impl NostrKeypair {
     /// # Errors
     /// Returns an error if the string is not 64 hex chars or not a valid scalar.
     pub fn from_hex(hex: &str) -> Result<Self, NostrKeypairError> {
-        let mut buf = [0_u8; 32];
-        nostro2_traits::hex::FromHex::decode_hex_to_slice(hex, &mut buf)
+        // Zeroizing, not a bare array: the decoded secret outlives this line
+        // on the stack otherwise, and the caller cannot reach in to wipe it.
+        let mut buf = zeroize::Zeroizing::new([0_u8; 32]);
+        nostro2_traits::hex::FromHex::decode_hex_to_slice(hex, buf.as_mut_slice())
             .map_err(|_| NostrKeypairError::InvalidKey)?;
         Self::from_secret_bytes(&buf)
     }
@@ -177,6 +180,9 @@ impl NostrKeypair {
     /// Returns an error if the HRP is not `nsec` or the payload is not 32 bytes.
     pub fn from_nsec(nsec: &str) -> Result<Self, NostrKeypairError> {
         let (hrp, data) = nostro2_traits::bech32::Bech32Crypto::decode(nsec)?;
+        // Wrap before the HRP check: the decoded payload is key material on
+        // every path out of here, including the early return.
+        let data = zeroize::Zeroizing::new(data);
         if hrp != "nsec" {
             return Err(NostrKeypairError::InvalidKey);
         }
@@ -209,8 +215,9 @@ impl NostrKeypair {
         language: xinachtli::Language,
     ) -> Result<Self, NostrKeypairError> {
         let mnemonic = xinachtli::Mnemonic::from_phrase(mnemonic, language)?;
-        let bytes: &[u8; 32] = mnemonic
-            .entropy()
+        let entropy = zeroize::Zeroizing::new(mnemonic.entropy().to_vec());
+        let bytes: &[u8; 32] = entropy
+            .as_slice()
             .try_into()
             .map_err(|_| NostrKeypairError::InvalidKey)?;
         Self::from_secret_bytes(bytes)
@@ -253,8 +260,8 @@ impl NostrKeypair {
     /// # Errors
     /// Returns an error if the entropy cannot be encoded.
     pub fn mnemonic(&self, language: xinachtli::Language) -> Result<String, NostrKeypairError> {
-        let secret = self.secret_bytes();
-        let m = xinachtli::Mnemonic::from_entropy(&secret, language)?;
+        let secret = zeroize::Zeroizing::new(self.secret_bytes());
+        let m = xinachtli::Mnemonic::from_entropy(secret.as_slice(), language)?;
         Ok(m.phrase())
     }
 

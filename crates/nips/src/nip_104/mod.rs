@@ -160,6 +160,8 @@ impl From<base64::DecodeError> for Nip104Error {
 
 type Result<T> = std::result::Result<T, Nip104Error>;
 
+use crate::redact::SecretSlot;
+
 /// A persisted ephemeral keypair: x-only public key plus its 32-byte secret.
 #[derive(Clone, PartialEq, Eq)]
 pub struct KeyPairBytes {
@@ -771,7 +773,7 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
                 .ok_or(Nip104Error::SessionNotReady)?,
         )?;
         let outs = Self::kdf(&sending_chain_key, &[1_u8], 2);
-        state.sending_chain_key = Some(outs[0].to_hex());
+        SecretSlot::replace_opt(&mut state.sending_chain_key, Some(outs[0].to_hex()));
         let message_key = outs[1];
 
         let header = Header {
@@ -814,7 +816,7 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
                 .ok_or(Nip104Error::SessionNotReady)?,
         )?;
         let outs = Self::kdf(&receiving_chain_key, &[1_u8], 2);
-        state.receiving_chain_key = Some(outs[0].to_hex());
+        SecretSlot::replace_opt(&mut state.receiving_chain_key, Some(outs[0].to_hex()));
         let message_key = outs[1];
         state.receiving_chain_message_number = state
             .receiving_chain_message_number
@@ -842,7 +844,7 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
         let conv1 =
             Self::derive_conv_key(&state.our_next_nostr_key.secret_bytes()?, &their_next_bytes)?;
         let outs1 = Self::kdf(&root_key, &conv1, 2);
-        state.receiving_chain_key = Some(outs1[1].to_hex());
+        SecretSlot::replace_opt(&mut state.receiving_chain_key, Some(outs1[1].to_hex()));
         state.our_previous_nostr_key = state.our_current_nostr_key.take();
         state.our_current_nostr_key = Some(state.our_next_nostr_key.clone());
 
@@ -851,8 +853,8 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
         state.our_next_nostr_key = KeyPairBytes::from_secret::<Self>(&our_next_secret)?;
         let conv2 = Self::derive_conv_key(&our_next_secret, &their_next_bytes)?;
         let outs2 = Self::kdf(&outs1[0], &conv2, 2);
-        state.root_key = outs2[0].to_hex();
-        state.sending_chain_key = Some(outs2[1].to_hex());
+        SecretSlot::replace(&mut state.root_key, outs2[0].to_hex());
+        SecretSlot::replace_opt(&mut state.sending_chain_key, Some(outs2[1].to_hex()));
         Ok(())
     }
 
@@ -874,7 +876,7 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
                     .ok_or(Nip104Error::SessionNotReady)?,
             )?;
             let outs = Self::kdf(&rck, &[1_u8], 2);
-            state.receiving_chain_key = Some(outs[0].to_hex());
+            SecretSlot::replace_opt(&mut state.receiving_chain_key, Some(outs[0].to_hex()));
             entry
                 .message_keys
                 .insert(state.receiving_chain_message_number, outs[1].to_hex());
@@ -898,10 +900,12 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
         let Some(entry) = state.skipped_keys.get_mut(sender) else {
             return Ok(None);
         };
-        let Some(mk_hex) = entry.message_keys.remove(&header.number) else {
+        let Some(mut mk_hex) = SecretSlot::take_from(&mut entry.message_keys, header.number)
+        else {
             return Ok(None);
         };
         let message_key = Self::decode_hex_32(&mk_hex)?;
+        mk_hex.zeroize();
         let pt = Self::decrypt_with_message_key(&message_key, ciphertext)?;
         if entry.message_keys.is_empty() {
             state.skipped_keys.remove(sender);
@@ -955,7 +959,7 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
             let Some(first) = map.keys().next().copied() else {
                 break;
             };
-            map.remove(&first);
+            SecretSlot::evict(map, first);
         }
     }
 }

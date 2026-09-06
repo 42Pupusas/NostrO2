@@ -38,7 +38,7 @@ use nostro2_traits::NostrKeypair;
 use nostro2_traits::hex::Hexable;
 use zeroize::Zeroize;
 
-use super::{Nip104Crypto, Nip104Error};
+use super::{Nip104Crypto, Nip104Error, SecretSlot};
 
 type Result<T> = std::result::Result<T, Nip104Error>;
 
@@ -205,7 +205,7 @@ impl SenderKeyState {
         let message_number = next_state.iteration;
         let (next_chain_key, message_key) =
             Self::derive_message_key::<K>(&K::decode_hex_32(&next_state.chain_key)?);
-        next_state.chain_key = next_chain_key.to_hex();
+        SecretSlot::replace(&mut next_state.chain_key, next_chain_key.to_hex());
         next_state.iteration = next_state
             .iteration
             .checked_add(1)
@@ -290,11 +290,11 @@ impl SenderKeyState {
     ) -> Result<Vec<u8>> {
         // Past message: must have a stored skipped key.
         if message_number < self.iteration {
-            let key = self
-                .skipped_message_keys
-                .remove(&message_number)
+            let mut key = SecretSlot::take_from(&mut self.skipped_message_keys, message_number)
                 .ok_or(Nip104Error::InvalidHeader)?;
-            return K::decrypt_with_message_key(&K::decode_hex_32(&key)?, ciphertext_b64);
+            let decoded = K::decode_hex_32(&key);
+            key.zeroize();
+            return K::decrypt_with_message_key(&decoded?, ciphertext_b64);
         }
 
         // Future message: bounded skip.
@@ -307,7 +307,7 @@ impl SenderKeyState {
         while self.iteration < message_number {
             let (next_chain_key, message_key) =
                 Self::derive_message_key::<K>(&K::decode_hex_32(&self.chain_key)?);
-            self.chain_key = next_chain_key.to_hex();
+            SecretSlot::replace(&mut self.chain_key, next_chain_key.to_hex());
             self.skipped_message_keys
                 .insert(self.iteration, message_key.to_hex());
             self.iteration = self
@@ -319,7 +319,7 @@ impl SenderKeyState {
         // Now at message_number: derive its key and advance once more.
         let (next_chain_key, message_key) =
             Self::derive_message_key::<K>(&K::decode_hex_32(&self.chain_key)?);
-        self.chain_key = next_chain_key.to_hex();
+        SecretSlot::replace(&mut self.chain_key, next_chain_key.to_hex());
         self.iteration = self
             .iteration
             .checked_add(1)
@@ -341,7 +341,7 @@ impl SenderKeyState {
             let Some(first) = map.keys().next().copied() else {
                 break;
             };
-            map.remove(&first);
+            SecretSlot::evict(map, first);
         }
     }
 }
