@@ -1,0 +1,157 @@
+# Changelog
+
+Notable changes per crate. Versions follow Cargo's 0.x rules: a bump of the
+first non-zero component is the breaking one, so `0.5.x -> 0.6.0` and
+`0.8.x -> 0.9.0` are breaking releases and existing requirements do not pick
+them up on their own.
+
+## 2026-09 — security release
+
+This release closes findings from a full audit of the workspace, concentrated
+in the encryption crates. Three of the changes alter runtime behaviour without
+altering any signature, so code that compiles unchanged can still behave
+differently; each is called out under **Breaking** below.
+
+Not every audit finding is fixed. NIP-46 remains a codec and event-building
+layer rather than a complete remote-signer session: permissions, signer
+pinning, connect-secret validation, response correlation, and replay policy
+are still the consumer's responsibility.
+
+### nostro2-nips 0.5.1 -> 0.6.0
+
+**Breaking**
+
+- `nip_44_decrypt` no longer decrypts legacy `0x31` payloads. The legacy tag
+  covers the ciphertext but not the nonce, so an attacker who can edit a
+  stored payload can change the nonce and alter the decrypted bytes while the
+  tag still verifies. Migrate through `nip_44_decrypt_legacy`, which names the
+  weakness, and re-encrypt the result with `nip_44_encrypt`. Use it only on
+  data whose integrity is already established by other means — for example a
+  payload inside a signed event whose signature you verified.
+- Owner grants that never expire are refused by the default `GrantPolicy`.
+  Callers relying on unbounded grants must opt in with the permissive policy,
+  which states the choice at the call site.
+- `preffered_relays` is deprecated in favour of `preferred_relays`. The old
+  spelling still forwards to the new one and will be removed in a later
+  release.
+- NIP-17 rumors now carry a `p` tag for the recipient and the real send time.
+  This is the wire format NIP-17 specifies; a consumer that relied on the
+  previous shape, which named no conversation, reads different events now.
+
+**Fixed**
+
+- Replay identity is the event id's 32 bytes, not its hex spelling. An invite
+  response re-spelled in uppercase verified as authentic while bypassing
+  replay detection, letting a captured response reset a live session and
+  reopen an already-consumed message.
+- `snapshot` and `restore` persist consumed-response history, revocations, and
+  grant expiries alongside ratchet state. Restoring sessions alone lost the
+  record of which handshakes were spent, so a replayed response could reset a
+  restored session.
+- Sender-key decryption validates the version byte and bounds a payload on its
+  encoded length before decoding. A ciphertext relabelled from `0x02` to `0x09`
+  previously still decrypted.
+- A distribution refresh keeps skipped keys reachable, so legitimate
+  out-of-order messages still decrypt after a refresh.
+- Invite URL fragments are parsed as JSON rather than located by substring
+  search, and every field is validated as a 32-byte hex key.
+- Owner attestations carry an expiry, devices can be revoked over the wire,
+  and a lapsed grant closes the session it opened.
+- A device must present owner authorization before it is grouped under an
+  owner key.
+- Ratchet counters are checked for exhaustion, fan-out is atomic, and a failed
+  fan-out advances no session.
+- The skipped-key store is bounded by chains as well as by keys, so stranded
+  chains cannot accumulate without limit.
+- Derived key material and superseded secrets are wiped rather than freed
+  intact.
+- `Debug` no longer renders NIP-104 secrets or NIP-46 signer payloads.
+- NIP-59 validates both layers strictly: it checks both signatures, binds the
+  seal and rumor authors, rejects a signed rumor and a tagged seal, and
+  verifies the unsigned rumor's id.
+- NIP-46 request ids widened to 128 bits.
+
+**Added**
+
+- The official NIP-44 vectors are vendored and run as tests, replacing three
+  hand-copied cases, so the vectors have one source that can be diffed against
+  upstream.
+- `Nip44Payload` validates a v2 frame in one place; `decrypt_v2_payload` takes
+  the validated type so the length and version checks cannot be skipped.
+- `MAX_PAYLOAD_B64` bounds an untrusted payload before it is decoded.
+
+### nostro2-relay 0.8.0 -> 0.9.0
+
+**Breaking**
+
+- Without a curve feature the verifier now rejects every note under the
+  default `Reject` policy, where it used to admit them unchecked. A build that
+  cannot verify a signature is loudly broken rather than quietly forwarding
+  forgeries. Enable `k256` or `secp256k1`, or ask for `VerifyPolicy::Trust` to
+  state in the type system that the connection is unverified.
+
+**Fixed**
+
+- Pool deduplication keys on the event id's bytes, so a relay re-spelling an
+  id cannot deliver one note twice.
+- A forwarder that claims a note and then fails to deliver it releases the
+  claim, so another relay's copy still arrives instead of being suppressed as a
+  duplicate of one that never came.
+
+**Added**
+
+- `NoteVerifier::has_curve` reports whether the build linked a curve, so a
+  service can assert its configuration at startup.
+
+### nostro2-signer 0.6.0 -> 0.7.0
+
+**Breaking**
+
+- No change to this crate's own API. The major bump reflects the `nostro2-nips`
+  break reaching consumers through the trait implementations this crate
+  re-exports: `keypair.nip_44_decrypt(..)` no longer accepts legacy payloads.
+
+**Fixed**
+
+- Secret key material is wrapped for wiping across `generate`, `from_hex`,
+  `from_nsec`, `from_mnemonic`, `mnemonic`, and ECDH, rather than being left on
+  the stack for the caller to worry about.
+
+**Documentation**
+
+- `from_mnemonic` and `mnemonic` state plainly that they encode the key as
+  BIP-39 entropy and are **not** NIP-06 derivation. A 24-word NIP-06 phrase
+  parses here and yields a different identity than a NIP-06 wallet would; a
+  12-word phrase is rejected. A test pins this against a published NIP-06
+  vector.
+
+### nostro2 0.8.1 -> 0.8.2
+
+**Added**
+
+- `NostrEventId`, a canonical event identity independent of hex spelling, with
+  `normalize` for callers keying a replay set or deduplication cache on an id.
+- `NostrEvent::event_id`, a defaulted trait method returning that identity.
+
+### nostro2-cache 0.2.2 -> 0.2.3
+
+**Added**
+
+- `Cache::remove`, releasing a claim so a caller that fails to deliver an event
+  does not suppress every later copy of it.
+
+**Changed**
+
+- `lru` 0.12 -> 0.18.2, clearing RUSTSEC-2026-0002 and RUSTSEC-2026-0253, both
+  unsoundness advisories against the older line.
+
+### nostro2-traits
+
+Unchanged at 0.3.1; not republished.
+
+## Verification
+
+For this release: the full 51-job feature matrix passes, as do the workspace
+test suite and all-target clippy with warnings denied. The RustSec scan
+(`cargo run -p xtask -- audit`) reports no vulnerabilities and no warnings.
+Fuzz targets compile; no sustained campaign was run.

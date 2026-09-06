@@ -92,7 +92,7 @@ pub trait Nip17: crate::nip_59::Nip59 {
     /// # Errors
     ///
     /// - `SigningError` if the note cannot be signed.
-    #[deprecated(since = "0.5.2", note = "renamed to `preferred_relays`")]
+    #[deprecated(since = "0.6.0", note = "renamed to `preferred_relays`")]
     fn preffered_relays(&self, relays: &[&str]) -> Result<nostro2::NostrNote, Nip17Error> {
         self.preferred_relays(relays)
     }
