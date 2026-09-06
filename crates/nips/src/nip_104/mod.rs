@@ -26,6 +26,7 @@
 
 mod group;
 mod invite;
+mod invite_url;
 mod manager;
 mod manager_snapshot;
 mod owner;
@@ -33,6 +34,7 @@ mod sender_key;
 
 pub use group::*;
 pub use invite::*;
+pub use invite_url::*;
 pub use manager::*;
 pub use manager_snapshot::*;
 pub use owner::*;

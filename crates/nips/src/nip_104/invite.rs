@@ -178,9 +178,12 @@ impl Invite {
     /// Render the shareable URL. Invite parameters live in the URL **hash**
     /// (`#…`) so they never reach the server — matching the reference's
     /// `getUrl`. `root` is the app origin, e.g. `https://chat.iris.to`.
+    ///
+    /// The JSON is written by hand rather than serialized so the field order
+    /// and the absence of the legacy alias match the reference's output
+    /// byte-for-byte; [`super::InviteUrlPayload`] reads it back.
     #[must_use]
     pub fn to_url(&self, root: &str) -> String {
-        // Minimal JSON object, field order matching the reference.
         let json = format!(
             r#"{{"inviter":"{}","ephemeralKey":"{}","sharedSecret":"{}"}}"#,
             self.inviter, self.inviter_ephemeral_pubkey, self.shared_secret
@@ -190,9 +193,13 @@ impl Invite {
 
     /// Parse an invite from a shared URL (data in the `#` hash).
     ///
+    /// The fragment is parsed as JSON through [`super::InviteUrlPayload`],
+    /// which also checks that each field can be the 32-byte key it claims to
+    /// be, so a malformed invite is refused here rather than downstream.
+    ///
     /// # Errors
     /// [`Nip104Error::InvalidInvite`] if the hash is missing, not valid JSON,
-    /// or missing a required field.
+    /// missing a required field, or carries a malformed key.
     pub fn from_url(url: &str) -> Result<Self> {
         let hash = url
             .split_once('#')
@@ -200,19 +207,11 @@ impl Invite {
             .filter(|h| !h.is_empty())
             .ok_or_else(|| Nip104Error::InvalidInvite("no invite data in URL hash".into()))?;
         let decoded = Self::urldecode(hash);
-        let inviter = Self::json_str_field(&decoded, "inviter")
-            .ok_or_else(|| Nip104Error::InvalidInvite("missing inviter".into()))?;
-        // The reference accepts either `ephemeralKey` or the older
-        // `inviterEphemeralPublicKey`.
-        let ephemeral = Self::json_str_field(&decoded, "ephemeralKey")
-            .or_else(|| Self::json_str_field(&decoded, "inviterEphemeralPublicKey"))
-            .ok_or_else(|| Nip104Error::InvalidInvite("missing ephemeralKey".into()))?;
-        let shared = Self::json_str_field(&decoded, "sharedSecret")
-            .ok_or_else(|| Nip104Error::InvalidInvite("missing sharedSecret".into()))?;
+        let payload = super::InviteUrlPayload::parse(&decoded)?;
         Ok(Self {
-            inviter_ephemeral_pubkey: ephemeral,
-            shared_secret: shared,
-            inviter,
+            inviter_ephemeral_pubkey: payload.ephemeral()?.to_owned(),
+            shared_secret: payload.shared_secret.clone(),
+            inviter: payload.inviter,
             inviter_ephemeral_privkey: None,
             device_id: None,
         })
@@ -419,20 +418,6 @@ impl Invite {
             .iter()
             .find(|row| row.first().is_some_and(|t| t == name))
             .and_then(|row| row.get(1).cloned())
-    }
-
-    /// Extract a top-level string field from a flat JSON object by key.
-    /// Adequate for the tiny, well-formed invite hash payloads (not a general
-    /// parser).
-    fn json_str_field(json: &str, key: &str) -> Option<String> {
-        let needle = format!("\"{key}\"");
-        let start = json.find(&needle)? + needle.len();
-        let rest = &json[start..];
-        let colon = rest.find(':')?;
-        let after = &rest[colon + 1..];
-        let q1 = after.find('"')? + 1;
-        let q2 = after[q1..].find('"')?;
-        Some(after[q1..q1 + q2].to_owned())
     }
 
     /// Percent-encode the characters the invite hash JSON can contain that are
@@ -719,6 +704,37 @@ mod tests {
         assert!(Invite::from_url("not-a-url").is_err());
         // Hash present but missing required fields.
         assert!(Invite::from_url("https://x#%7B%22inviter%22%3A%22ab%22%7D").is_err());
+    }
+
+    /// The hash was once read with substring searches, which accepted a
+    /// fragment that was not JSON and never checked that a field could be the
+    /// key it claimed to be.
+    #[test]
+    fn a_hash_that_is_not_a_valid_invite_object_is_rejected() {
+        let key = "4f6ddf3e79731d1b7039e28feb394e41e9117c93e383d31e8b88719095c6b17d";
+
+        let url = |body: &str| format!("https://x#{}", Invite::urlencode(body));
+
+        // A well-formed invite still parses, so the cases below fail for the
+        // reason under test rather than because the shape is wrong.
+        let good = format!(
+            r#"{{"inviter":"{key}","ephemeralKey":"{key}","sharedSecret":"{key}"}}"#
+        );
+        assert!(Invite::from_url(&url(&good)).is_ok());
+
+        // Not JSON, but every key name is present.
+        let not_json = format!(r#"inviter"{key}" ephemeralKey"{key}" sharedSecret"{key}""#);
+        assert!(Invite::from_url(&url(&not_json)).is_err());
+
+        // Well-formed JSON whose values cannot be 32-byte keys.
+        let short = r#"{"inviter":"ab","ephemeralKey":"cd","sharedSecret":"ef"}"#;
+        assert!(Invite::from_url(&url(short)).is_err());
+
+        let non_hex = format!(
+            r#"{{"inviter":"{key}","ephemeralKey":"{key}","sharedSecret":"{}"}}"#,
+            "z".repeat(64)
+        );
+        assert!(Invite::from_url(&url(&non_hex)).is_err());
     }
 
     // A '%' escape whose two "hex" bytes straddle a multi-byte UTF-8
