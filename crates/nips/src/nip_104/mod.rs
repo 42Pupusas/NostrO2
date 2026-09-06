@@ -33,6 +33,7 @@ mod manager_snapshot;
 mod owner;
 mod owner_revocation;
 mod sender_key;
+mod skipped_store;
 
 pub use grant_policy::*;
 pub use group::*;
@@ -43,6 +44,7 @@ pub use manager_snapshot::*;
 pub use owner::*;
 pub use owner_revocation::*;
 pub use sender_key::*;
+pub use skipped_store::*;
 
 use crate::Nip44;
 use nostro2_traits::{NostrKeypair, SignerError, hex::Hexable as _};
@@ -285,8 +287,8 @@ pub struct SessionState {
     pub receiving_chain_message_number: u32,
     /// Number of messages sent on the previous sending chain.
     pub previous_sending_chain_message_count: u32,
-    /// Skipped message keys, keyed by sender DH pubkey (hex).
-    pub skipped_keys: BTreeMap<String, SkippedKeysEntry>,
+    /// Skipped message keys, bounded in both chains and keys per chain.
+    pub skipped_keys: SkippedStore,
 }
 
 impl std::fmt::Debug for SessionState {
@@ -326,7 +328,7 @@ impl std::fmt::Debug for SessionState {
             )
             .field(
                 "skipped_keys",
-                &crate::redact::SecretCount(self.skipped_keys.len()),
+                &crate::redact::SecretCount(self.skipped_keys.chain_count()),
             )
             .finish()
     }
@@ -452,7 +454,7 @@ impl<K: NostrKeypair> Session<K> {
                 sending_chain_message_number: 0,
                 receiving_chain_message_number: 0,
                 previous_sending_chain_message_count: 0,
-                skipped_keys: BTreeMap::new(),
+                skipped_keys: SkippedStore::default(),
             }
         } else {
             SessionState {
@@ -467,7 +469,7 @@ impl<K: NostrKeypair> Session<K> {
                 sending_chain_message_number: 0,
                 receiving_chain_message_number: 0,
                 previous_sending_chain_message_count: 0,
-                skipped_keys: BTreeMap::new(),
+                skipped_keys: SkippedStore::default(),
             }
         };
 
@@ -484,7 +486,7 @@ impl<K: NostrKeypair> Session<K> {
     fn matches_sender(&self, sender: &str) -> bool {
         self.state.their_current_nostr_public_key.as_deref() == Some(sender)
             || self.state.their_next_nostr_public_key.as_deref() == Some(sender)
-            || self.state.skipped_keys.contains_key(sender)
+            || self.state.skipped_keys.contains_chain(sender)
     }
 
     /// The peer DH public keys (x-only hex) this session will currently accept
@@ -499,7 +501,7 @@ impl<K: NostrKeypair> Session<K> {
     /// inbound routing instead of trial-decrypting every session.
     #[must_use]
     pub fn accepted_senders(&self) -> Vec<String> {
-        let mut out = Vec::with_capacity(2 + self.state.skipped_keys.len());
+        let mut out = Vec::with_capacity(2 + self.state.skipped_keys.chain_count());
         if let Some(cur) = self.state.their_current_nostr_public_key.as_deref() {
             out.push(cur.to_owned());
         }
@@ -508,7 +510,7 @@ impl<K: NostrKeypair> Session<K> {
         {
             out.push(next.to_owned());
         }
-        for k in self.state.skipped_keys.keys() {
+        for k in self.state.skipped_keys.senders() {
             if Some(k.as_str()) != self.state.their_current_nostr_public_key.as_deref()
                 && Some(k.as_str()) != self.state.their_next_nostr_public_key.as_deref()
             {
@@ -888,7 +890,6 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
         if (until - state.receiving_chain_message_number) as usize > MAX_SKIP {
             return Err(Nip104Error::TooManySkippedMessages);
         }
-        let entry = state.skipped_keys.entry(sender.to_owned()).or_default();
         while state.receiving_chain_message_number < until {
             let rck = Self::decode_hex_32(
                 state
@@ -898,15 +899,16 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
             )?;
             let outs = Self::kdf(rck.as_slice(), &[1_u8], 2);
             SecretSlot::replace_opt(&mut state.receiving_chain_key, Some(outs[0].to_hex()));
-            entry
-                .message_keys
-                .insert(state.receiving_chain_message_number, outs[1].to_hex());
+            state.skipped_keys.insert(
+                sender,
+                state.receiving_chain_message_number,
+                outs[1].to_hex(),
+            );
             state.receiving_chain_message_number = state
                 .receiving_chain_message_number
                 .checked_add(1)
                 .ok_or(Nip104Error::ChainExhausted)?;
         }
-        Self::prune_skipped(&mut entry.message_keys);
         Ok(())
     }
 
@@ -918,19 +920,12 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
         ciphertext: &str,
         sender: &str,
     ) -> Result<Option<Vec<u8>>> {
-        let Some(entry) = state.skipped_keys.get_mut(sender) else {
-            return Ok(None);
-        };
-        let Some(mut mk_hex) = SecretSlot::take_from(&mut entry.message_keys, header.number)
-        else {
+        let Some(mut mk_hex) = state.skipped_keys.take(sender, header.number) else {
             return Ok(None);
         };
         let message_key = Self::decode_hex_32(&mk_hex)?;
         mk_hex.zeroize();
         let pt = Self::decrypt_with_message_key(&message_key, ciphertext)?;
-        if entry.message_keys.is_empty() {
-            state.skipped_keys.remove(sender);
-        }
         Ok(Some(pt))
     }
 
@@ -974,15 +969,6 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
         Ok(crate::json::NipJson::parse_str(&json)?)
     }
 
-    /// Bound the skipped-key store to [`MAX_SKIP`], evicting the oldest.
-    fn prune_skipped(map: &mut BTreeMap<u32, String>) {
-        while map.len() > MAX_SKIP {
-            let Some(first) = map.keys().next().copied() else {
-                break;
-            };
-            SecretSlot::evict(map, first);
-        }
-    }
 }
 
 impl<K: NostrKeypair> Nip104Crypto for K {}
@@ -1180,6 +1166,153 @@ mod tests {
         let (bn, pt2) = bob.plan_receive(&env2).unwrap();
         bob.apply(bn);
         assert_eq!(pt2, b"second");
+    }
+
+    /// The finding, driven through the real ratchet rather than the store's
+    /// own API. Each round Alice sends two messages, Bob reads only the second
+    /// (banking one skipped key on that chain), then replies to turn the DH
+    /// ratchet - so every round strands a chain that will never be emptied,
+    /// because the message that would empty it never arrives.
+    ///
+    /// Before the chain bound this grew one chain per round without limit, and
+    /// each stranded chain kept its sender in the session's accepted set.
+    #[test]
+    fn stranded_ratchet_chains_do_not_accumulate_without_bound() {
+        const ROUNDS: usize = 200;
+
+        let alice_secret = [3_u8; 32];
+        let bob_secret = [4_u8; 32];
+        let alice_pub = K::from_secret_bytes(&alice_secret).unwrap().pubkey_bytes();
+        let bob_pub = K::from_secret_bytes(&bob_secret).unwrap().pubkey_bytes();
+
+        let mut alice =
+            Session::<K>::new_initiator(&bob_pub, &alice_secret, &shared_secret()).unwrap();
+        let mut bob =
+            Session::<K>::new_responder(&alice_pub, &bob_secret, &shared_secret()).unwrap();
+
+        for _ in 0..ROUNDS {
+            let (n, _never_delivered) = alice.plan_send(b"dropped").unwrap();
+            alice.apply(n);
+            let (n, envelope) = alice.plan_send(b"seen").unwrap();
+            alice.apply(n);
+
+            let (n, _) = bob.plan_receive(&envelope).unwrap();
+            bob.apply(n);
+
+            let (n, reply) = bob.plan_send(b"reply").unwrap();
+            bob.apply(n);
+            let (n, _) = alice.plan_receive(&reply).unwrap();
+            alice.apply(n);
+        }
+
+        assert!(
+            bob.state.skipped_keys.chain_count() <= MAX_CHAINS,
+            "stranded chains grew without bound: {} held after {ROUNDS} ratchet turns",
+            bob.state.skipped_keys.chain_count()
+        );
+
+        // The accepted-sender set is derived from those chains, so the routing
+        // index a manager builds from it is bounded by the same fix.
+        assert!(
+            bob.accepted_senders().len() <= MAX_CHAINS + 2,
+            "the accepted-sender set grew with the stranded chains: {}",
+            bob.accepted_senders().len()
+        );
+    }
+
+    /// Bounding must not cost correctness in the window it keeps: a message
+    /// skipped a ratchet turn ago still decrypts from its banked key.
+    ///
+    /// The reachable window is set by header decryption, not by the key store.
+    /// [`decrypt_header`](Nip104Crypto::decrypt_header) tries exactly three DH
+    /// secrets - current, next, previous - so a straggler whose chain is more
+    /// than one turn back fails with [`Nip104Error::InvalidHeader`] before its
+    /// banked message key is ever consulted. Retaining more chains than that
+    /// cannot buy more stragglers; see
+    /// [`a_straggler_older_than_the_header_window_is_unreadable`].
+    #[test]
+    fn a_straggler_within_the_retained_window_still_decrypts() {
+        let alice_secret = [3_u8; 32];
+        let bob_secret = [4_u8; 32];
+        let alice_pub = K::from_secret_bytes(&alice_secret).unwrap().pubkey_bytes();
+        let bob_pub = K::from_secret_bytes(&bob_secret).unwrap().pubkey_bytes();
+
+        let mut alice =
+            Session::<K>::new_initiator(&bob_pub, &alice_secret, &shared_secret()).unwrap();
+        let mut bob =
+            Session::<K>::new_responder(&alice_pub, &bob_secret, &shared_secret()).unwrap();
+
+        // The message that goes missing, on the very first chain.
+        let (n, straggler) = alice.plan_send(b"straggler").unwrap();
+        alice.apply(n);
+        let (n, envelope) = alice.plan_send(b"seen").unwrap();
+        alice.apply(n);
+        let (n, _) = bob.plan_receive(&envelope).unwrap();
+        bob.apply(n);
+
+        // A few ratchet turns pass, still inside the retained window.
+        for _ in 0..1 {
+            let (n, reply) = bob.plan_send(b"reply").unwrap();
+            bob.apply(n);
+            let (n, _) = alice.plan_receive(&reply).unwrap();
+            alice.apply(n);
+
+            let (n, env) = alice.plan_send(b"next").unwrap();
+            alice.apply(n);
+            let (n, _) = bob.plan_receive(&env).unwrap();
+            bob.apply(n);
+        }
+
+        let (n, plaintext) = bob
+            .plan_receive(&straggler)
+            .expect("a straggler inside the retained window must still decrypt");
+        bob.apply(n);
+        assert_eq!(plaintext, b"straggler");
+    }
+
+    /// The limit that actually binds. A stranded chain outlives the DH secret
+    /// needed to read its header, so past the header window its banked keys
+    /// are unreachable - they can never decrypt anything again, and holding
+    /// them is pure cost. This is why evicting old chains loses nothing.
+    #[test]
+    fn a_straggler_older_than_the_header_window_is_unreadable() {
+        let alice_secret = [3_u8; 32];
+        let bob_secret = [4_u8; 32];
+        let alice_pub = K::from_secret_bytes(&alice_secret).unwrap().pubkey_bytes();
+        let bob_pub = K::from_secret_bytes(&bob_secret).unwrap().pubkey_bytes();
+
+        let mut alice =
+            Session::<K>::new_initiator(&bob_pub, &alice_secret, &shared_secret()).unwrap();
+        let mut bob =
+            Session::<K>::new_responder(&alice_pub, &bob_secret, &shared_secret()).unwrap();
+
+        let (n, straggler) = alice.plan_send(b"straggler").unwrap();
+        alice.apply(n);
+        let (n, envelope) = alice.plan_send(b"seen").unwrap();
+        alice.apply(n);
+        let (n, _) = bob.plan_receive(&envelope).unwrap();
+        bob.apply(n);
+
+        // Three turns: past current/next/previous.
+        for _ in 0..3 {
+            let (n, reply) = bob.plan_send(b"reply").unwrap();
+            bob.apply(n);
+            let (n, _) = alice.plan_receive(&reply).unwrap();
+            alice.apply(n);
+
+            let (n, env) = alice.plan_send(b"next").unwrap();
+            alice.apply(n);
+            let (n, _) = bob.plan_receive(&env).unwrap();
+            bob.apply(n);
+        }
+
+        assert!(
+            matches!(
+                bob.plan_receive(&straggler),
+                Err(Nip104Error::InvalidHeader)
+            ),
+            "a straggler past the header window should be unreadable, not merely unbanked"
+        );
     }
 
     /// Cross-implementation oracle. Bob, reconstructed as the responder from

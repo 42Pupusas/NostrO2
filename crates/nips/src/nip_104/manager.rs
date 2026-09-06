@@ -1917,6 +1917,45 @@ mod tests {
         }
     }
 
+    /// The routing index is derived from each session's accepted-sender set,
+    /// so a session that strands one chain per ratchet turn grows the index by
+    /// a row per turn too. The index has no bound of its own and needs none:
+    /// bounding the chains bounds what the index is built from.
+    ///
+    /// Every row is a key an unauthenticated sender can address, so this is
+    /// the surface where the growth is reachable from the network.
+    #[test]
+    fn the_routing_index_does_not_grow_with_stranded_chains() {
+        let mut alice = SessionManager::new(ident(0x01));
+        let mut bob = SessionManager::new(ident(0x02));
+        let apk = alice.our_pubkey().to_owned();
+        let bpk = bob.our_pubkey().to_owned();
+
+        let invite = Invite::create_new::<K>(&apk, None).unwrap();
+        let resp = bob.accept_invite(&invite, None, NOW).unwrap();
+        alice.receive_invite_response(&invite, &resp).unwrap();
+        let first = bob.send(&apk, b"open", NOW).unwrap();
+        alice.process_event(&first[0]).unwrap();
+
+        // Each round Bob drops one of Alice's messages, then replies - so
+        // Alice's side strands a chain per turn, and Bob's index grows with
+        // the senders he will still accept.
+        for i in 0..100 {
+            let _never_delivered = alice.send(&bpk, b"dropped", NOW).unwrap();
+            let seen = alice.send(&bpk, format!("seen{i}").as_bytes(), NOW).unwrap();
+            bob.process_event(&seen[0]).unwrap();
+
+            let reply = bob.send(&apk, b"reply", NOW).unwrap();
+            alice.process_event(&reply[0]).unwrap();
+        }
+
+        assert!(
+            bob.routing_index_len() <= crate::MAX_CHAINS + 2,
+            "the routing index grew with stranded chains: {} rows after 100 turns",
+            bob.routing_index_len()
+        );
+    }
+
     /// After a ratchet turn, a *late* message from the previous sending chain
     /// (old DH key) must still route and decrypt — the index keeps the old
     /// sender reachable via the banked skipped key.
