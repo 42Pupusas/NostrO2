@@ -296,7 +296,7 @@ impl<K: NostrKeypair> GroupManager<K> {
         let sender_event = K::generate();
         let sender_event_pubkey = sender_event.public_key();
         let sender_event_secret = sender_event.secret_bytes();
-        let chain_key = K::generate().secret_bytes();
+        let chain_key = zeroize::Zeroizing::new(K::generate().secret_bytes());
         let state = SenderKeyState::new(key_id, &chain_key, 0);
 
         let dist = SenderKeyDistribution {

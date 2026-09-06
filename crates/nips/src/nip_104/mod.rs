@@ -184,9 +184,9 @@ impl std::fmt::Debug for KeyPairBytes {
 }
 
 impl KeyPairBytes {
-    fn secret_bytes(&self) -> Result<[u8; 32]> {
-        let mut buf = [0_u8; 32];
-        nostro2_traits::hex::FromHex::decode_hex_to_slice(self.private_key.as_str(), &mut buf)
+    fn secret_bytes(&self) -> Result<zeroize::Zeroizing<[u8; 32]>> {
+        let mut buf = zeroize::Zeroizing::new([0_u8; 32]);
+        nostro2_traits::hex::FromHex::decode_hex_to_slice(self.private_key.as_str(), &mut *buf)
             .map_err(|_| Nip104Error::Signer(SignerError::InvalidPublicKey))?;
         Ok(buf)
     }
@@ -430,12 +430,12 @@ impl<K: NostrKeypair> Session<K> {
         let their_next_hex = their_ephemeral_pubkey.to_hex();
 
         let state = if is_initiator {
-            let our_next_secret = K::generate().secret_bytes();
+            let our_next_secret = zeroize::Zeroizing::new(K::generate().secret_bytes());
             let our_next = KeyPairBytes::from_secret::<K>(&our_next_secret)?;
             // root/sending chains seeded from a DH between our *next* key and
             // the peer's ephemeral key, mixed into the shared secret.
             let conv = K::derive_conv_key(&our_next_secret, their_ephemeral_pubkey)?;
-            let outs = K::kdf(shared_secret, &conv, 2);
+            let outs = K::kdf(shared_secret, conv.as_slice(), 2);
             SessionState {
                 root_key: outs[0].to_hex(),
                 their_current_nostr_public_key: None,
@@ -540,7 +540,7 @@ impl<K: NostrKeypair> Session<K> {
             .as_deref()
             .ok_or(Nip104Error::SessionNotReady)?;
 
-        let our_kp = K::from_secret_bytes(&our_current.secret_bytes()?)?;
+        let our_kp = K::from_secret_bytes(&*our_current.secret_bytes()?)?;
         let header_json = crate::json::NipJson::to_string(&header)?;
         let encrypted_header = our_kp
             .nip_44_encrypt(&header_json, their_next)?
@@ -626,7 +626,7 @@ impl<K: NostrKeypair> Session<K> {
             .our_current_nostr_key
             .as_ref()
             .ok_or(Nip104Error::SessionNotReady)?;
-        let signer = K::from_secret_bytes(&our_current.secret_bytes()?)?;
+        let signer = K::from_secret_bytes(&*our_current.secret_bytes()?)?;
         let event = envelope.to_event(&signer, created_at)?;
         Ok((next, event))
     }
@@ -721,12 +721,16 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
     /// Mirrors the reference `kdf(input1, input2, num_outputs)`: `input2` is the
     /// salt, `input1` the IKM, and each output `i` (1-based) is
     /// `HKDF-Expand(info = [i])` truncated to 32 bytes.
-    fn kdf(input1: &[u8], input2: &[u8], num_outputs: usize) -> Vec<[u8; 32]> {
+    /// Every output is key material — root keys, chain keys, message keys — so
+    /// each is wrapped to be wiped when the caller drops it rather than left in
+    /// freed memory. The `Vec` itself is pre-sized, so growth cannot reallocate
+    /// and leave an unwiped copy behind.
+    fn kdf(input1: &[u8], input2: &[u8], num_outputs: usize) -> Vec<zeroize::Zeroizing<[u8; 32]>> {
         let hk = hkdf::Hkdf::<sha2::Sha256>::new(Some(input2), input1);
         let mut outputs = Vec::with_capacity(num_outputs);
         for i in 1..=num_outputs {
-            let mut okm = [0_u8; 32];
-            hk.expand(&[u8::try_from(i).unwrap_or(u8::MAX)], &mut okm)
+            let mut okm = zeroize::Zeroizing::new([0_u8; 32]);
+            hk.expand(&[u8::try_from(i).unwrap_or(u8::MAX)], &mut *okm)
                 .expect("32 bytes is a valid HKDF length");
             outputs.push(okm);
         }
@@ -734,20 +738,24 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
     }
 
     /// Decode a 64-char lowercase-hex string into 32 raw bytes.
-    fn decode_hex_32(s: &str) -> Result<[u8; 32]> {
-        let mut buf = [0_u8; 32];
-        nostro2_traits::hex::FromHex::decode_hex_to_slice(s, &mut buf)
+    ///
+    /// Callers decode secrets far more often than public keys here, so the
+    /// buffer is wiped on drop unconditionally; wiping a public key costs
+    /// nothing worth measuring.
+    fn decode_hex_32(s: &str) -> Result<zeroize::Zeroizing<[u8; 32]>> {
+        let mut buf = zeroize::Zeroizing::new([0_u8; 32]);
+        nostro2_traits::hex::FromHex::decode_hex_to_slice(s, &mut *buf)
             .map_err(|_| Nip104Error::Signer(SignerError::InvalidPublicKey))?;
         Ok(buf)
     }
 
     /// `ConversationKey::derive(sk, pk)` — ECDH x-coordinate fed through NIP-44
     /// v2 conversation-key derivation (HKDF-extract, salt `"nip44-v2"`).
-    fn derive_conv_key(sk: &[u8; 32], pk: &[u8; 32]) -> Result<[u8; 32]> {
+    fn derive_conv_key(sk: &[u8; 32], pk: &[u8; 32]) -> Result<zeroize::Zeroizing<[u8; 32]>> {
         let kp = Self::from_secret_bytes(sk)?;
         let shared = kp.ecdh_x(pk)?;
         let conv = <Self as Nip44>::conversation_key_v2(zeroize::Zeroizing::new(shared))?;
-        Ok(*conv)
+        Ok(conv)
     }
 
     /// Encrypt with a raw 32-byte message key as the NIP-44 v2 conversation
@@ -779,9 +787,9 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
                 .as_deref()
                 .ok_or(Nip104Error::SessionNotReady)?,
         )?;
-        let outs = Self::kdf(&sending_chain_key, &[1_u8], 2);
+        let outs = Self::kdf(sending_chain_key.as_slice(), &[1_u8], 2);
         SecretSlot::replace_opt(&mut state.sending_chain_key, Some(outs[0].to_hex()));
-        let message_key = outs[1];
+        let message_key = &outs[1];
 
         let header = Header {
             number: state.sending_chain_message_number,
@@ -796,7 +804,7 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
             .checked_add(1)
             .ok_or(Nip104Error::ChainExhausted)?;
 
-        let ciphertext = Self::encrypt_with_message_key(&message_key, plaintext)?;
+        let ciphertext = Self::encrypt_with_message_key(message_key, plaintext)?;
         Ok((header, ciphertext))
     }
 
@@ -822,15 +830,15 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
                 .as_deref()
                 .ok_or(Nip104Error::SessionNotReady)?,
         )?;
-        let outs = Self::kdf(&receiving_chain_key, &[1_u8], 2);
+        let outs = Self::kdf(receiving_chain_key.as_slice(), &[1_u8], 2);
         SecretSlot::replace_opt(&mut state.receiving_chain_key, Some(outs[0].to_hex()));
-        let message_key = outs[1];
+        let message_key = &outs[1];
         state.receiving_chain_message_number = state
             .receiving_chain_message_number
             .checked_add(1)
             .ok_or(Nip104Error::ChainExhausted)?;
 
-        Self::decrypt_with_message_key(&message_key, ciphertext)
+        Self::decrypt_with_message_key(message_key, ciphertext)
     }
 
     /// Perform the DH ratchet step: derive a new receiving chain from the
@@ -848,18 +856,20 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
         let root_key = Self::decode_hex_32(&state.root_key)?;
 
         // First DH: our_next × their_next → new receiving chain.
-        let conv1 =
-            Self::derive_conv_key(&state.our_next_nostr_key.secret_bytes()?, &their_next_bytes)?;
-        let outs1 = Self::kdf(&root_key, &conv1, 2);
+        let conv1 = Self::derive_conv_key(
+            &*state.our_next_nostr_key.secret_bytes()?,
+            &their_next_bytes,
+        )?;
+        let outs1 = Self::kdf(root_key.as_slice(), conv1.as_slice(), 2);
         SecretSlot::replace_opt(&mut state.receiving_chain_key, Some(outs1[1].to_hex()));
         state.our_previous_nostr_key = state.our_current_nostr_key.take();
         state.our_current_nostr_key = Some(state.our_next_nostr_key.clone());
 
         // Fresh DH key, second DH → new root + sending chain.
-        let our_next_secret = Self::generate().secret_bytes();
+        let our_next_secret = zeroize::Zeroizing::new(Self::generate().secret_bytes());
         state.our_next_nostr_key = KeyPairBytes::from_secret::<Self>(&our_next_secret)?;
         let conv2 = Self::derive_conv_key(&our_next_secret, &their_next_bytes)?;
-        let outs2 = Self::kdf(&outs1[0], &conv2, 2);
+        let outs2 = Self::kdf(outs1[0].as_slice(), conv2.as_slice(), 2);
         SecretSlot::replace(&mut state.root_key, outs2[0].to_hex());
         SecretSlot::replace_opt(&mut state.sending_chain_key, Some(outs2[1].to_hex()));
         Ok(())
@@ -882,7 +892,7 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
                     .as_deref()
                     .ok_or(Nip104Error::SessionNotReady)?,
             )?;
-            let outs = Self::kdf(&rck, &[1_u8], 2);
+            let outs = Self::kdf(rck.as_slice(), &[1_u8], 2);
             SecretSlot::replace_opt(&mut state.receiving_chain_key, Some(outs[0].to_hex()));
             entry
                 .message_keys
@@ -929,12 +939,12 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
     ) -> Result<(Header, HeaderTarget)> {
         if let Some(current) = &state.our_current_nostr_key
             && let Ok(h) =
-                Self::try_decrypt_header(&current.secret_bytes()?, sender, encrypted_header)
+                Self::try_decrypt_header(&*current.secret_bytes()?, sender, encrypted_header)
         {
             return Ok((h, HeaderTarget::Current));
         }
         if let Ok(h) = Self::try_decrypt_header(
-            &state.our_next_nostr_key.secret_bytes()?,
+            &*state.our_next_nostr_key.secret_bytes()?,
             sender,
             encrypted_header,
         ) {
@@ -942,7 +952,7 @@ pub(crate) trait Nip104Crypto: NostrKeypair + Sized {
         }
         if let Some(previous) = &state.our_previous_nostr_key
             && let Ok(h) =
-                Self::try_decrypt_header(&previous.secret_bytes()?, sender, encrypted_header)
+                Self::try_decrypt_header(&*previous.secret_bytes()?, sender, encrypted_header)
         {
             return Ok((h, HeaderTarget::Previous));
         }
@@ -1031,6 +1041,33 @@ mod tests {
         assert_eq!(a, b);
         assert_eq!(a.len(), 2);
         assert_ne!(a[0], a[1]);
+    }
+
+    /// The wipe is not observable through safe Rust once an allocation is
+    /// freed, so this pins what is checkable: the types that carry key material
+    /// out of the KDF and out of hex still own a zeroizing wrapper. If someone
+    /// changes these signatures back to bare `[u8; 32]`, every derived key goes
+    /// back to being freed intact and nothing else in the suite would notice.
+    #[test]
+    fn derived_key_material_is_wrapped_for_wiping() {
+        fn assert_wiped_on_drop<T: zeroize::Zeroize>(_: &zeroize::Zeroizing<T>) {}
+
+        let outs = K::kdf(&[7_u8; 32], &[8_u8; 32], 2);
+        assert_wiped_on_drop(&outs[0]);
+        assert_wiped_on_drop(&outs[1]);
+
+        let decoded = K::decode_hex_32(&"ab".repeat(32)).unwrap();
+        assert_wiped_on_drop(&decoded);
+
+        let peer = K::generate();
+        let mut peer_pk = [0_u8; 32];
+        nostro2_traits::hex::FromHex::decode_hex_to_slice(peer.public_key().as_str(), &mut peer_pk)
+            .unwrap();
+        let conv = K::derive_conv_key(&K::generate().secret_bytes(), &peer_pk).unwrap();
+        assert_wiped_on_drop(&conv);
+
+        let kp = KeyPairBytes::from_secret::<K>(&[5_u8; 32]).unwrap();
+        assert_wiped_on_drop(&kp.secret_bytes().unwrap());
     }
 
     #[test]

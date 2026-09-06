@@ -204,7 +204,7 @@ impl SenderKeyState {
         let mut next_state = self.clone();
         let message_number = next_state.iteration;
         let (next_chain_key, message_key) =
-            Self::derive_message_key::<K>(&K::decode_hex_32(&next_state.chain_key)?);
+            Self::derive_message_key::<K>(&*K::decode_hex_32(&next_state.chain_key)?);
         SecretSlot::replace(&mut next_state.chain_key, next_chain_key.to_hex());
         next_state.iteration = next_state
             .iteration
@@ -294,7 +294,7 @@ impl SenderKeyState {
                 .ok_or(Nip104Error::InvalidHeader)?;
             let decoded = K::decode_hex_32(&key);
             key.zeroize();
-            return K::decrypt_with_message_key(&decoded?, ciphertext_b64);
+            return K::decrypt_with_message_key(&*decoded?, ciphertext_b64);
         }
 
         // Future message: bounded skip.
@@ -306,7 +306,7 @@ impl SenderKeyState {
         // Step forward, banking skipped keys.
         while self.iteration < message_number {
             let (next_chain_key, message_key) =
-                Self::derive_message_key::<K>(&K::decode_hex_32(&self.chain_key)?);
+                Self::derive_message_key::<K>(&*K::decode_hex_32(&self.chain_key)?);
             SecretSlot::replace(&mut self.chain_key, next_chain_key.to_hex());
             self.skipped_message_keys
                 .insert(self.iteration, message_key.to_hex());
@@ -318,7 +318,7 @@ impl SenderKeyState {
 
         // Now at message_number: derive its key and advance once more.
         let (next_chain_key, message_key) =
-            Self::derive_message_key::<K>(&K::decode_hex_32(&self.chain_key)?);
+            Self::derive_message_key::<K>(&*K::decode_hex_32(&self.chain_key)?);
         SecretSlot::replace(&mut self.chain_key, next_chain_key.to_hex());
         self.iteration = self
             .iteration
@@ -330,9 +330,20 @@ impl SenderKeyState {
     }
 
     /// `kdf(chain_key, "ndr-sender-key-v1", 2)` → `(next_chain_key, message_key)`.
-    fn derive_message_key<K: NostrKeypair>(chain_key: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
-        let outs = K::kdf(chain_key, SENDER_KEY_KDF_SALT, 2);
-        (outs[0], outs[1])
+    ///
+    /// Both halves stay wrapped: copying them out of the `Zeroizing` would
+    /// leave the caller holding a bare array that is freed intact, which is
+    /// exactly what the wrapper exists to prevent.
+    fn derive_message_key<K: NostrKeypair>(
+        chain_key: &[u8; 32],
+    ) -> (
+        zeroize::Zeroizing<[u8; 32]>,
+        zeroize::Zeroizing<[u8; 32]>,
+    ) {
+        let mut outs = K::kdf(chain_key, SENDER_KEY_KDF_SALT, 2);
+        let message_key = outs.pop().unwrap_or_else(|| zeroize::Zeroizing::new([0_u8; 32]));
+        let next_chain_key = outs.pop().unwrap_or_else(|| zeroize::Zeroizing::new([0_u8; 32]));
+        (next_chain_key, message_key)
     }
 
     /// Bound the stored skipped-key map, dropping the oldest indices first.

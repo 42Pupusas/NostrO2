@@ -163,8 +163,8 @@ impl Invite {
     /// Propagates keypair construction failure.
     pub fn create_new<K: NostrKeypair>(inviter: &str, device_id: Option<&str>) -> Result<Self> {
         let ephemeral = K::generate();
-        let mut secret = [0_u8; 32];
-        getrandom::fill(&mut secret)
+        let mut secret = zeroize::Zeroizing::new([0_u8; 32]);
+        getrandom::fill(&mut *secret)
             .map_err(|e| Nip104Error::Signer(SignerError::Backend(format!("getrandom: {e}"))))?;
         Ok(Self {
             inviter_ephemeral_pubkey: ephemeral.public_key(),
@@ -300,7 +300,7 @@ impl Invite {
         let session_kp = K::generate();
         let session = Session::<K>::new_initiator(
             &their_ephemeral,
-            &session_kp.secret_bytes(),
+            &zeroize::Zeroizing::new(session_kp.secret_bytes()),
             &shared_secret,
         )?;
 
@@ -374,7 +374,7 @@ impl Invite {
             .inviter_ephemeral_privkey
             .as_deref()
             .ok_or_else(|| Nip104Error::InvalidInvite("ephemeral secret unavailable".into()))?;
-        let ephemeral_kp = K::from_secret_bytes(&K::decode_hex_32(ephemeral_sk)?)?;
+        let ephemeral_kp = K::from_secret_bytes(&*K::decode_hex_32(ephemeral_sk)?)?;
         let shared_secret = K::decode_hex_32(&self.shared_secret)?;
 
         // Peel layer 3: ephemeral × random-sender.
@@ -393,7 +393,7 @@ impl Invite {
         let their_session = K::decode_hex_32(&payload.session_key)?;
         let session = Session::<K>::new_responder(
             &their_session,
-            &ephemeral_kp.secret_bytes(),
+            &zeroize::Zeroizing::new(ephemeral_kp.secret_bytes()),
             &shared_secret,
         )?;
 
