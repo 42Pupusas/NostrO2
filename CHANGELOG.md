@@ -5,6 +5,33 @@ first non-zero component is the breaking one, so `0.5.x -> 0.6.0` and
 `0.8.x -> 0.9.0` are breaking releases and existing requirements do not pick
 them up on their own.
 
+## Unreleased
+
+### nostro2-relay 0.9.0 -> 0.10.0
+
+**Breaking**
+
+- `WsSocketError` gains an `OutgoingFrame` variant, so an exhaustive `match`
+  on it no longer compiles. It reports a frame this crate could not encode,
+  which is a fault on this side rather than the peer's, and so is kept
+  distinct from `Protocol`. Nothing is written when it fires, so the frame
+  stream stays in sync and the connection remains usable.
+
+**Fixed**
+
+- The upgrade response is validated whole rather than trimmed. `coyoquil`
+  0.4 enforces RFC 6455 4.2.2, under which the header section must end with
+  an empty line; trimming removed the terminator that validation looks for,
+  so every handshake failed. The trim was always wrong and the stricter
+  validator exposed it.
+- The result of encoding an outgoing frame is no longer discarded.
+  `Frame::encode_masked` became fallible in `coyoquil` 0.4, and dropping the
+  error would have written a truncated or empty buffer to the relay.
+
+**Changed**
+
+- `coyoquil` 0.3 -> 0.4, which adds `ixchel` to the dependency graph.
+
 ## 2026-09 — security release
 
 This release closes findings from a full audit of the workspace, concentrated

@@ -40,6 +40,12 @@ pub enum WsSocketError {
     Handshake(coyoquil::WsError),
     /// The peer sent bytes that are not a valid frame stream.
     Protocol(coyoquil::FrameError),
+    /// A frame this crate built cannot be represented on the wire.
+    ///
+    /// Distinct from [`Self::Protocol`], which blames the peer. Nothing is
+    /// written when this fires, so the stream stays in sync and the
+    /// connection remains usable.
+    OutgoingFrame(coyoquil::FrameError),
     /// The upgrade response head exceeded [`MAX_HEAD_BYTES`].
     HeadTooLarge,
     /// The peer closed the transport without a close frame.
@@ -60,6 +66,7 @@ impl std::fmt::Display for WsSocketError {
             Self::Tls(e) => write!(f, "{e}"),
             Self::Handshake(e) => write!(f, "websocket upgrade failed: {e}"),
             Self::Protocol(e) => write!(f, "websocket protocol error: {e}"),
+            Self::OutgoingFrame(e) => write!(f, "cannot encode outgoing frame: {e}"),
             Self::HeadTooLarge => f.write_str("websocket upgrade response head is too large"),
             Self::Eof => f.write_str("relay closed the connection"),
             Self::WriteStalled => {
@@ -77,6 +84,7 @@ impl std::error::Error for WsSocketError {
             Self::Resolve(_)
             | Self::Handshake(_)
             | Self::Protocol(_)
+            | Self::OutgoingFrame(_)
             | Self::HeadTooLarge
             | Self::Eof
             | Self::WriteStalled => None,
@@ -264,7 +272,9 @@ impl WsSocket {
         self.transport.write_all(request.as_bytes())?;
         self.transport.flush()?;
         let head = self.read_response_head()?;
-        key.validate_response(head.trim())?;
+        // Passed whole: the terminating empty line is part of what RFC 6455
+        // 4.2.2 validation checks, so trimming it would fail the response.
+        key.validate_response(&head)?;
         Ok(())
     }
 
@@ -342,9 +352,15 @@ impl WsSocket {
     /// write is reported as [`WsSocketError::WriteStalled`] rather than a
     /// bare timeout, because a half-written frame leaves the stream out of
     /// sync and the connection cannot be reused.
+    ///
+    /// Encoding runs before any byte reaches the transport, so a frame this
+    /// crate cannot represent on the wire fails as
+    /// [`WsSocketError::OutgoingFrame`] with the stream untouched.
     fn write_frame(&mut self, frame: &coyoquil::Frame<'_>) -> Result<(), WsSocketError> {
         self.encode_buf.clear();
-        frame.encode_masked(coyoquil::MaskKey::new(), &mut self.encode_buf);
+        frame
+            .encode_masked(coyoquil::MaskKey::new(), &mut self.encode_buf)
+            .map_err(WsSocketError::OutgoingFrame)?;
         match self.transport.write_all(&self.encode_buf) {
             Ok(()) => {}
             Err(e) if Self::is_timeout(&e) => return Err(WsSocketError::WriteStalled),
@@ -785,5 +801,50 @@ mod tests {
         .unwrap_err();
         assert!(matches!(error, WsSocketError::Resolve(_)));
         assert!(error.to_string().contains("relay.invalid.invalid"));
+    }
+
+    /// RFC 6455 4.2.2 validation reads the terminating empty line, so the
+    /// response head must reach it whole.
+    ///
+    /// This records why, against the validator directly. What guards the
+    /// call site is the interop tests above: restoring the trim fails all
+    /// nine of them, since none can complete an upgrade.
+    #[test]
+    fn a_trimmed_response_head_would_fail_validation() {
+        let key = coyoquil::WsKey::new();
+        let head = format!(
+            "HTTP/1.1 101 Switching Protocols\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Accept: {}\r\n\r\n",
+            key.accept_key()
+        );
+
+        assert!(
+            key.validate_response(&head).is_ok(),
+            "a complete head must validate"
+        );
+        assert!(
+            key.validate_response(head.trim()).is_err(),
+            "trimming drops the header terminator, so validation must refuse it"
+        );
+    }
+
+    /// A frame this crate cannot encode is our fault, not the relay's, and
+    /// must not be reported as a peer protocol violation.
+    #[test]
+    fn an_unencodable_frame_is_not_blamed_on_the_peer() {
+        let oversized = vec![0_u8; 126];
+        let error = coyoquil::Frame::Ping(&oversized)
+            .encode_masked(coyoquil::MaskKey::new(), &mut Vec::new())
+            .map_err(WsSocketError::OutgoingFrame)
+            .unwrap_err();
+
+        assert!(matches!(error, WsSocketError::OutgoingFrame(_)));
+        assert!(error.to_string().contains("cannot encode outgoing frame"));
+        assert!(
+            std::error::Error::source(&error).is_none(),
+            "the variant reports no source, like its neighbours"
+        );
     }
 }

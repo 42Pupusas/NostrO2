@@ -206,7 +206,8 @@ impl RawReads {
 
         let mut encoded = Vec::new();
         coyoquil::Frame::Text(&Fixture::request_frame())
-            .encode_masked(coyoquil::MaskKey::new(), &mut encoded);
+            .encode_masked(coyoquil::MaskKey::new(), &mut encoded)
+            .unwrap();
         std::io::Write::write_all(&mut stream, &encoded).unwrap();
         std::io::Write::flush(&mut stream).unwrap();
 
