@@ -31,6 +31,11 @@ them up on their own.
 **Changed**
 
 - `coyoquil` 0.3 -> 0.4, which adds `ixchel` to the dependency graph.
+- `quetzalcoatl` 0.14 -> 0.15. It is a drop-in for the ring types this crate
+  uses; no call site changed.
+- The relay's MSRV rises from 1.87 to 1.88, because both `coyoquil` 0.4 and
+  `quetzalcoatl` 0.15 require it. Only this crate is affected: the other five
+  reach neither dependency and keep their 1.87 floor.
 
 ## 2026-09 — security release
 

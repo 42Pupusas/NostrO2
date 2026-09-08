@@ -2,7 +2,7 @@
 name = "nostro2-relay"
 version = "0.10.0"
 edition = "2024"
-rust-version = "1.87"
+rust-version = "1.88"
 categories = ["authentication", "cryptography", "web-programming"]
 keywords = ["nostr", "relay", "websocket", "client"]
 license = "MIT"
