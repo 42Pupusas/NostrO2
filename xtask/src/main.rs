@@ -100,7 +100,7 @@ impl Cli {
 
     fn audit() -> std::process::ExitCode {
         let started = std::time::Instant::now();
-        let db_path = match advisory_db::database() {
+        let db_path = match advisory_db::AdvisoryDb::from_env().resolve() {
             Ok(path) => path,
             Err(error) => {
                 eprintln!("audit: {error}");
