@@ -13,7 +13,7 @@ arbitrary = { version = "1", features = ["derive"] }
 # The published crate, not a path into a sibling checkout: the old path
 # dependency did not exist on any machine but its author's, so `cargo fuzz`
 # could not build here at all.
-json-bourne = { version = "0.2.2", features = ["derive"] }
+json-bourne = { version = "0.3.0", features = ["derive"] }
 # `bourne` gates the zero-copy `*View` types that `fuzz_note_view_parse`
 # exercises; `k256` gates `verify`, which `fuzz_note_id` needs.
 nostro2 = { path = "../crates/core", default-features = false, features = ["k256", "bourne"] }

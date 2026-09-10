@@ -150,7 +150,7 @@ You can also add `nostro2` to your `Cargo.toml` dependencies:
 
 ```toml
 [dependencies]
-nostro2 = "0.8"
+nostro2 = "0.9"
 ```
 
 ### JSON backend
@@ -160,6 +160,6 @@ default. Select `bourne` for its zero-copy `*View` types:
 
 ```toml
 [dependencies]
-nostro2 = { version = "0.8", default-features = false, features = ["bourne"] }
+nostro2 = { version = "0.9", default-features = false, features = ["bourne"] }
 ```
 

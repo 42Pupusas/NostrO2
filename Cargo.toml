@@ -22,14 +22,14 @@ version = "0.3.1"
 # `bourne` / `serde` features on `nostro2` (and forwarded by `nostro2-nips`
 # / `nostro2-relay`). See `crates/core/src/lib.rs` for the mutual-exclusion
 # `compile_error!`.
-json-bourne = { version = "0.2.2", features = ["derive"] }
+json-bourne = { version = "0.3.0", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-nostro2 = { path = "crates/core", version = "0.8.2", default-features = false }
-nostro2-nips = { path = "crates/nips", version = "0.6.0", default-features = false }
-nostro2-signer = { path = "crates/signer", version = "0.7.0", default-features = false }
-nostro2-cache = { path = "crates/cache", version = "0.2.3" }
+nostro2 = { path = "crates/core", version = "0.9.0", default-features = false }
+nostro2-nips = { path = "crates/nips", version = "0.7.0", default-features = false }
+nostro2-signer = { path = "crates/signer", version = "0.8.0", default-features = false }
+nostro2-cache = { path = "crates/cache", version = "0.2.4" }
 
 # Cryptography
 base64 = "0.22"

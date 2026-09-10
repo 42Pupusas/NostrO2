@@ -7,6 +7,47 @@ them up on their own.
 
 ## Unreleased
 
+### Every crate: json-bourne 0.2.2 -> 0.3.0
+
+`nostro2` 0.8.2 -> 0.9.0, `nostro2-nips` 0.6.0 -> 0.7.0,
+`nostro2-signer` 0.7.0 -> 0.8.0, `nostro2-cache` 0.2.3 -> 0.2.4.
+
+**Breaking, for `bourne` consumers only**
+
+- `json_bourne::Error` appears in this workspace's public API, so a major
+  bump of that crate is a break here too. It is the payload of
+  `NostrErrors::JsonError` and `NostrRelayError::Serde`, the `FromStr::Err`
+  of `NostrRelayEvent`, `NostrClientEvent` and `NostrSubscription`, and the
+  error of the `*View::parse` methods. A consumer that names the type must
+  move to `json-bourne` 0.3 in the same step: the 0.2 and 0.3 types are
+  distinct, so `?` and pattern matches against the old one stop compiling.
+  Consumers on the default `serde` backend are unaffected.
+- No source change was needed in this workspace, and no behaviour here
+  changed. The break is the version of the type crossing the API boundary,
+  not our use of it.
+
+**Why take it**
+
+- bourne 0.3 fixes two unsound paths reachable from safe code: an array
+  serialization fast path that trusted a downstream `MAX_SERIALIZED_LEN`
+  for unchecked writes, and `JsonStr`/`JsonNum::as_str` building `&str`
+  from unvalidated bytes. This workspace declares no
+  `MAX_SERIALIZED_LEN` and calls neither accessor, so neither was
+  reachable through our five hand-written `ToJson` impls; taking the fix
+  removes the hazard from the dependency rather than relying on that.
+- Inputs over ~2 GiB now return `InputTooLarge` instead of panicking
+  through a const `assert!`. Relay frames are attacker-supplied, so a
+  parser panic is a denial-of-service shape.
+- Several derive fixes correct wrong-`Err` and invalid-output cases:
+  escaped object keys rejected depending on position, `f32` fields
+  silently becoming `inf`, and `to_string_pretty` emitting invalid JSON
+  for renamed or `skip_if_none` fields.
+
+**Note**
+
+- bourne's optional `indexmap` feature is gone in 0.3. This workspace
+  never enabled it, so nothing here changes.
+
 ### nostro2-relay 0.9.0 -> 0.10.0
 
 **Breaking**
