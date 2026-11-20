@@ -240,7 +240,7 @@ mod tests {
         let started = heartbeat.last_seen;
         assert!(!heartbeat.config().is_enabled());
         assert_eq!(
-            heartbeat.assess_at(started + std::time::Duration::from_secs(86_400)),
+            heartbeat.assess_at(started + std::time::Duration::from_hours(24)),
             Liveness::Healthy
         );
     }

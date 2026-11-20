@@ -39,7 +39,7 @@ impl RelayScheme {
         }
     }
 
-    fn from_token(token: &str) -> Option<Self> {
+    const fn from_token(token: &str) -> Option<Self> {
         if token.eq_ignore_ascii_case("ws") || token.eq_ignore_ascii_case("http") {
             Some(Self::Ws)
         } else if token.eq_ignore_ascii_case("wss") || token.eq_ignore_ascii_case("https") {

@@ -52,7 +52,7 @@ tokio = { version = "^1.44" }
 futures-util = { version = "0.3", features = ["sink", "std"] }
 
 # Runtime-free WebSocket pipeline: lock-free rings + RFC-6455 codec.
-quetzalcoatl = { version = "0.15", features = ["async"] }
+quetzalcoatl = { version = "0.16", features = ["async"] }
 coyoquil = "0.4"
 webpki-roots = "1"
 

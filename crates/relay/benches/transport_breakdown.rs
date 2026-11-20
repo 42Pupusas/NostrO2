@@ -149,7 +149,7 @@ struct Handoff;
 
 impl Handoff {
     fn run(strategy: impl Fn(&mut quetzalcoatl::spmc::Consumer<Box<u128>>) -> usize) -> usize {
-        let (producer, mut consumer) = quetzalcoatl::spmc::RingBuffer::<Box<u128>>::new(
+        let (producer, mut consumer) = quetzalcoatl::spmc::SplitRing::<Box<u128>>::new(
             quetzalcoatl::capacity::Capacity::at_least(1024),
         )
         .split();

@@ -636,7 +636,7 @@ fn a_silent_peer_triggers_a_reconnect() {
 #[test]
 fn a_panicking_driver_releases_its_readers() {
     let (tx, rx) =
-        quetzalcoatl::spmc::RingBuffer::<u8>::new(quetzalcoatl::capacity::Capacity::at_least(8))
+        quetzalcoatl::spmc::SplitRing::<u8>::new(quetzalcoatl::capacity::Capacity::at_least(8))
             .split();
 
     let worker = std::thread::spawn(move || {

@@ -245,15 +245,15 @@ impl RelayDriver {
     /// Panics when the operating system refuses to spawn the thread.
     #[must_use]
     pub fn spawn(config: DriverConfig, tls: Option<crate::tls::RelayTls>) -> DriverPorts {
-        let (outbound_tx, outbound_rx) = quetzalcoatl::mpsc::RingBuffer::<String>::new(
+        let (outbound_tx, outbound_rx) = quetzalcoatl::mpsc::SplitRing::<String>::new(
             quetzalcoatl::capacity::Capacity::at_least(config.outbound_capacity),
         )
         .split();
-        let (inbound_tx, inbound_rx) = quetzalcoatl::spmc::RingBuffer::<DriverEvent>::new(
+        let (inbound_tx, inbound_rx) = quetzalcoatl::spmc::SplitRing::<DriverEvent>::new(
             quetzalcoatl::capacity::Capacity::at_least(config.inbound_capacity),
         )
         .split();
-        let (handshake_tx, handshake_rx) = quetzalcoatl::spsc::RingBuffer::<Handshake>::new(
+        let (handshake_tx, handshake_rx) = quetzalcoatl::spsc::SplitRing::<Handshake>::new(
             quetzalcoatl::capacity::Capacity::at_least(1),
         )
         .split();

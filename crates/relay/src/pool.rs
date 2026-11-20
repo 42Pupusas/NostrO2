@@ -129,7 +129,7 @@ impl NostrPool {
         configure: &dyn Fn(crate::url::RelayUrl) -> crate::driver::DriverConfig,
     ) -> Self {
         let (stream_tx, stream_rx) =
-            quetzalcoatl::mpmc::RingBuffer::<crate::pool_event::PoolEvent>::new(
+            quetzalcoatl::mpmc::SplitRing::<crate::pool_event::PoolEvent>::new(
                 quetzalcoatl::capacity::Capacity::at_least(1024),
             )
             .split();
