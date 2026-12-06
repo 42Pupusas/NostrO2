@@ -1,0 +1,24 @@
+[package]
+name = "quantum-nostr"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.87"
+categories = ["cryptography"]
+keywords = ["nostr", "post-quantum", "slh-dsa", "sphincs"]
+license = "MIT"
+description = "Experimental Nostr events signed with SLH-DSA (FIPS 205) instead of Schnorr/secp256k1."
+repository = "https://github.com/42Pupusas/NostrO2"
+publish = false
+
+[features]
+# JSON backend for `nostro2`; exactly one must be enabled.
+default = ["serde"]
+bourne = ["nostro2/bourne"]
+serde = ["nostro2/serde"]
+
+[dependencies]
+nostro2.workspace = true
+nostro2-traits.workspace = true
+slh-dsa.workspace = true
+getrandom = { workspace = true, features = ["sys_rng"] }
+zeroize.workspace = true

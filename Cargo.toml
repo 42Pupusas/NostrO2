@@ -9,6 +9,7 @@ members = [
     "crates/signer",
     "crates/cache",
     "crates/relay",
+    "crates/quantum-nostr",
     "benches",
     "xtask",
 ]
@@ -42,6 +43,7 @@ k256 = { version = "0.14.0", default-features = false, features = ["schnorr", "e
 secp256k1 = { version = "0.31", features = ["rand", "global-context", "hashes"] }
 getrandom = "0.4"
 sha2 = "0.11"
+slh-dsa = { version = "0.2", default-features = false, features = ["zeroize"] }
 zeroize = "1.8"
 
 # Key helpers
